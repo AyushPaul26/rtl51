@@ -130,3 +130,24 @@ func TestL2NextAddressWrapsAtEndOfTable(t *testing.T) {
 		t.Fatalf("NEXT_L2UC from 4096 = 0x%08X, want hit at 0", out)
 	}
 }
+
+// findL2's key must include the L3MC kind bit (28), or an L3MC entry can alias and overwrite an
+// unrelated unicast entry whose word A and low 28 bits of word B happen to coincide.
+func TestFindL2DistinguishesL3MCFromUnicastByKind(t *testing.T) {
+	a := NewASIC(0)
+	uc := EncodeL2Unicast([6]byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}, 1, 2, false, false, 7)
+	writeL2(t, a, 1, uc)
+
+	mc := [3]uint32{uc[0], uc[1]&0x1FFFFFFF | 1<<28, 0} // same A and low 28 bits of B, bit 28 set (L3MC)
+	writeL2(t, a, 2, mc)
+
+	if a.L2Table[1] != uc {
+		t.Fatalf("L3MC write at 2 clobbered the unicast entry at 1: %08X, want %08X", a.L2Table[1], uc)
+	}
+	if got := a.findL2(uc[0], uc[1]); got != 1 {
+		t.Fatalf("findL2(unicast key) = %d, want 1", got)
+	}
+	if got := a.findL2(mc[0], mc[1]); got != 2 {
+		t.Fatalf("findL2(L3MC key) = %d, want 2", got)
+	}
+}
