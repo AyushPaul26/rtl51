@@ -24,8 +24,6 @@ const (
 
 	nicTXSlots      = NICTXRingBytes / 8 // 512 8-byte slots
 	maxRXQueueDepth = 256                // drop incoming frames past this, like a full hardware ring
-
-	netbridgeInjectPort = 4 // front port the netbridge host sits on (its InjectRXFrame srcPort)
 )
 
 // NIC emulates the RTL8372/RTL8373 CPU port ring buffer DMA engine and Realtek 0x8899 frame tagger.
@@ -39,8 +37,9 @@ type NIC struct {
 	lastTXStart int
 	rxSeq       byte
 
-	// OnTXFrame is invoked whenever the 8051 transmits an Ethernet frame (stripped of the 0x8899 CPU tag).
-	OnTXFrame func(ethFrame []byte)
+	// OnTXFrame is invoked whenever the 8051 transmits an Ethernet frame: eth has its 0x8899 CPU tag
+	// already stripped and checksums already offloaded; tag/hasTag are the tag's parsed fields.
+	OnTXFrame func(eth []byte, tag CPUTag, hasTag bool)
 }
 
 // NewNIC creates and wires a NIC DMA engine to the ASIC register file.
@@ -128,11 +127,11 @@ func (n *NIC) HandleASICWrite(reg uint16, val uint32) {
 		if (val & 1) != 0 {
 			n.mu.Lock()
 			n.asic.Regs[RegNICTXCmd] = 0
-			rawFrame := n.extractTXFrameLocked()
+			eth, tag, hasTag := n.extractTXFrameLocked()
 			cb := n.OnTXFrame
 			n.mu.Unlock()
-			if len(rawFrame) > 0 && cb != nil {
-				cb(rawFrame)
+			if len(eth) > 0 && cb != nil {
+				cb(eth, tag, hasTag)
 			}
 		}
 	}
@@ -194,7 +193,7 @@ func (n *NIC) stageNextRXLocked() {
 	copy(n.rxRing[:], n.rxQueue[0])
 }
 
-func (n *NIC) extractTXFrameLocked() []byte {
+func (n *NIC) extractTXFrameLocked() (eth []byte, tag CPUTag, hasTag bool) {
 	start := n.lastTXStart
 	// 8-byte TX ring descriptor at txRing[start..start+7]: [seq, offloadFlags, 0, 0, len_lo, len_hi, 0, 0]
 	offloadFlags := n.txRing[(start+1)%len(n.txRing)]
@@ -207,38 +206,21 @@ func (n *NIC) extractTXFrameLocked() []byte {
 	n.txSlot = (n.txSlot + wordsUsed) % nicTXSlots
 
 	if frameLen < 14 || frameLen > 1600 {
-		return nil
+		return nil, CPUTag{}, false
 	}
 	raw := make([]byte, frameLen)
 	for i := range frameLen {
 		raw[i] = n.txRing[(start+8+i)%len(n.txRing)]
 	}
 
-	// Strip 8-byte Realtek 0x8899 CPU tag at offset 12 if present
-	var eth []byte
-	if len(raw) >= 22 && binary.BigEndian.Uint16(raw[12:14]) == RTLTagEtherType {
-		eth = make([]byte, len(raw)-8)
-		copy(eth[:12], raw[:12])
-		copy(eth[12:], raw[20:])
-	} else {
-		eth = make([]byte, len(raw))
-		copy(eth, raw)
-	}
+	// Split off the 8-byte Realtek 0x8899 CPU tag, if present; eth is raw itself when there is none.
+	eth, tag, hasTag = parseCPUTag(raw)
 
-	// TEMPORARY until real per-port egress untagging exists: drop the 802.1Q tag when the
-	// netbridge CPU-injection port is an untagged member (VLAN entry bits 19:10) of its VID.
-	if len(eth) >= 18 && binary.BigEndian.Uint16(eth[12:14]) == 0x8100 {
-		vid := binary.BigEndian.Uint16(eth[14:16]) & 0x0FFF
-		if n.asic.VLANTable[vid]&(1<<(10+netbridgeInjectPort)) != 0 {
-			eth = append(eth[:12], eth[16:]...)
-		}
-	}
-
-	// If ASIC checksum offload is requested (offloadFlags & 0x07 != 0), compute IPv4 & TCP/UDP checksums
+	// If ASIC checksum offload is requested (offloadFlags & 0x07 != 0), compute IPv4 & TCP/UDP checksums.
 	if (offloadFlags & 0x07) != 0 {
 		computeChecksums(eth)
 	}
-	return eth
+	return eth, tag, hasTag
 }
 
 func computeChecksums(eth []byte) {

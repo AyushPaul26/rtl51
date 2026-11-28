@@ -98,7 +98,7 @@ func TestL2WriteToCAMLandsInSRAM(t *testing.T) {
 
 // The firmware's NEXT_L2UC walk restarts at (index+1) and stops once the returned index drops below it.
 func TestL2NextAddressWrapsAtEndOfTable(t *testing.T) {
-	a := NewASIC(0) // seeds index 0
+	a := NewASIC(0)
 	for _, idx := range []uint32{5, 300} {
 		mac := [6]byte{0x02, 0, 0, 0, byte(idx >> 8), byte(idx)}
 		writeL2(t, a, idx, EncodeL2Unicast(mac, 1, 2, false, false, 7))
@@ -118,16 +118,16 @@ func TestL2NextAddressWrapsAtEndOfTable(t *testing.T) {
 			walked = append(walked, idx)
 			start = idx + 1
 		}
-		if len(walked) != 3 || walked[0] != 0 || walked[1] != 5 || walked[2] != 300 {
-			t.Fatalf("method %d: walk = %v, want [0 5 300]", method, walked)
+		if len(walked) != 2 || walked[0] != 5 || walked[1] != 300 {
+			t.Fatalf("method %d: walk = %v, want [5 300]", method, walked)
 		}
 		if start != 301 {
 			t.Fatalf("method %d: walk ended at %d, want 301", method, start)
 		}
 	}
-	// A start inside CAM wraps to the first SRAM entry.
-	if out := readL2(a, 3, 4096); out&(1<<12) == 0 || out&0x0FFF != 0 {
-		t.Fatalf("NEXT_L2UC from 4096 = 0x%08X, want hit at 0", out)
+	// A start inside CAM wraps to the first valid SRAM entry.
+	if out := readL2(a, 3, 4096); out&(1<<12) == 0 || out&0x0FFF != 5 {
+		t.Fatalf("NEXT_L2UC from 4096 = 0x%08X, want hit at 5", out)
 	}
 }
 

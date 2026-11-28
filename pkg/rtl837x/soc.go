@@ -22,13 +22,14 @@ const (
 const maxBankStackDepth = 64
 
 // SoC ties together the DW8051 CPU core, 32-bank Keil C51 code MMU, SPI Flash/OTP controller,
-// Switchcore ASIC/PHY registers, NIC DMA ring, and UART console.
+// Switchcore ASIC/PHY registers, NIC DMA ring, forwarding engine, and UART console.
 type SoC struct {
 	CPU        *mcs51.CPU
 	Info       firmware.ImageInfo
 	Flash      *FlashController
 	ASIC       *ASIC
 	NIC        *NIC
+	Switch     *Switch
 	CommonCode [0x4000]byte
 
 	// stateMu is held for an entire StepBatch call (not re-entrant): code reachable from
@@ -39,6 +40,10 @@ type SoC struct {
 	rxCooldown int
 	SerialOut  io.Writer
 	bankStack  []byte
+
+	attachments  [numChipPorts]*Attachment
+	ingress      [numChipPorts][][]byte
+	ingressDrops [numChipPorts]uint64
 }
 
 // NewSoC initializes a complete RTL837x switch SoC from a raw firmware image slice.
@@ -72,9 +77,11 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 	chipID := info.ExpectedChipID
 	s.ASIC = NewASIC(chipID)
 	s.NIC = NewNIC(s.ASIC)
+	s.Switch = NewSwitch(s.ASIC)
 
 	s.ASIC.OnRegRead = s.NIC.HandleASICRead
 	s.ASIC.OnRegWrite = s.NIC.HandleASICWrite
+	s.NIC.OnTXFrame = s.handleNICTXFrame
 
 	s.CPU = mcs51.NewCPU(s.readCode)
 	s.ASIC.OnSoftReset = func() {
@@ -187,16 +194,22 @@ func (s *SoC) pumpUARTRX() {
 // secCounterShift sets the 1 Hz second counter period to 2^21 cycles.
 const secCounterShift = 21
 
-// StepBatch executes up to n instructions and increments the hardware 1-second counter periodically.
+// StepBatch drains queued ingress through the forwarding engine, then executes up to n instructions,
+// incrementing the hardware 1-second counter and ticking the engine's aging clock on every boundary.
 func (s *SoC) StepBatch(n int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	s.drainIngressLocked()
 	for range n {
 		s.pumpUARTRX()
 		prev := s.CPU.Cycles
 		s.CPU.Step()
 		// Count boundaries crossed; multi-cycle instructions can skip an exact multiple.
-		s.ASIC.Regs[RegSecCounter] += uint32(s.CPU.Cycles>>secCounterShift - prev>>secCounterShift)
+		delta := uint32(s.CPU.Cycles>>secCounterShift - prev>>secCounterShift)
+		s.ASIC.Regs[RegSecCounter] += delta
+		for range delta {
+			s.Switch.AgeTick()
+		}
 	}
 }
 

@@ -22,12 +22,9 @@ var (
 
 func rma(xx byte) [6]byte { return [6]byte{0x01, 0x80, 0xC2, 0x00, 0x00, xx} }
 
-// newVendorSwitch programs the forwarding registers as vendor firmware leaves them after boot [PROBE], and
-// drops the seeded L2 entry so counters start at zero.
-func newVendorSwitch(t *testing.T, chipID uint32) (*Switch, *ASIC) {
-	t.Helper()
-	a := NewASIC(chipID)
-	a.putL2(0, [3]uint32{})
+// programVendorRegs sets a's forwarding registers the way vendor firmware leaves them after boot [PROBE].
+func programVendorRegs(a *ASIC) {
+	chipID := a.Regs[RegModelNameInfo]
 	ports := ChipPortMask(chipID)
 	front := ports &^ cpuMask
 	a.VLANTable[1] = 0x0207FFFF
@@ -51,6 +48,13 @@ func newVendorSwitch(t *testing.T, chipID uint32) (*Switch, *ASIC) {
 	}
 	a.Regs[RegL2PortLimitAct] = 1
 	a.Regs[RegACLActCtrl+4*aclRuleLACP] = 0x24
+}
+
+// newVendorSwitch programs the forwarding registers as vendor firmware leaves them after boot [PROBE].
+func newVendorSwitch(t *testing.T, chipID uint32) (*Switch, *ASIC) {
+	t.Helper()
+	a := NewASIC(chipID)
+	programVendorRegs(a)
 	return NewSwitch(a), a
 }
 
@@ -712,7 +716,7 @@ func TestSwitchLearnLimit(t *testing.T) {
 		wantLearnCounts(t, a, map[uint16]uint32{1: 1})
 
 		// SRAM full: CAM is never allocated.
-		for i := 1; i < len(a.L2Table); i++ {
+		for i := range a.L2Table {
 			if !a.isL2EntryValid(i) {
 				a.putL2(i, EncodeL2Unicast([6]byte{0x02, 0x10, 0, 0, byte(i >> 8), byte(i)}, 1, 5, true, false, 7))
 			}

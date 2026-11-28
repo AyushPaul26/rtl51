@@ -130,8 +130,8 @@ func (a *ASIC) ResetDefaults(chipID uint32) {
 	a.Regs[RegGPIOIn1] = 0xFFFFFFFF
 	// Temperature sensor (~42 C)
 	a.Regs[RegTMResult] = 0x00002A00
-	// Port link states: all ports 0..9 up (2.5G on 0..7, 10G on 8..9)
-	a.Regs[RegLinksSts] = 0x000003FF
+	// Port link states: all ports 0..9 up (2.5G on 0..7, 10G on 8..9), both LINK_STS (9:0) and MAC_LINK_STS (25:16) [SDK].
+	a.Regs[RegLinksSts] = 0x03FF03FF
 	a.Regs[RegLinks] = 0x55555555
 	a.Regs[RegLinks89] = 0x00000066
 
@@ -175,10 +175,8 @@ func (a *ASIC) ResetDefaults(chipID uint32) {
 		a.PSERegs[0x22+p*2] = 0xC8
 	}
 
-	// Pre-populate L2 unicast forwarding table with the management host entry on Port 0, VLAN 1.
 	clear(a.L2Table[:])
 	a.highestL2Idx = 0
-	a.ensureDefaultL2Entry()
 }
 
 // EncodeL2Unicast packs an RTL8373 96-bit L2 unicast LUT entry ([3]uint32 for 0x5CCC..0x5CD4).
@@ -285,22 +283,14 @@ func (a *ASIC) findL2(keyA, keyB uint32) int {
 	return -1
 }
 
-// freeL2Slot returns the first free SRAM slot from 1, or -1 when SRAM is full (CAM is never allocated).
+// freeL2Slot returns the first free SRAM slot, or -1 when SRAM is full (CAM is never allocated).
 func (a *ASIC) freeL2Slot() int {
-	for i := 1; i < len(a.L2Table); i++ {
+	for i := range a.L2Table {
 		if !a.isL2EntryValid(i) {
 			return i
 		}
 	}
 	return -1
-}
-
-func (a *ASIC) ensureDefaultL2Entry() {
-	if a.highestL2Idx == 0 && !a.isL2EntryValid(0) {
-		// Seed learned management host MAC (52:54:00:12:34:56) on VLAN 1, physical switchcore Port 4 (spa=4,
-		// valid across all 4/5/6/8/9/10-port RTL8372/8372N/8373 boards), age=7.
-		a.putL2(0, EncodeL2Unicast([6]byte{0x52, 0x54, 0x00, 0x12, 0x34, 0x56}, 1, 4, false, false, 7))
-	}
 }
 
 // flushL2 runs L2_TBL_FLUSH_CMD on the ports in pmask: dynamic unicast entries, static ones too with
@@ -321,7 +311,6 @@ func (a *ASIC) flushL2(pmask uint32) {
 			a.putL2(i, [3]uint32{})
 		}
 	}
-	a.ensureDefaultL2Entry()
 }
 
 // AttachSFRs hooks SFR_EXEC_GO (0xA0) and SFR_EXEC_STATUS (0xA1) onto the DW8051 CPU.
@@ -564,7 +553,6 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 		}
 		if target >= 0 {
 			a.putL2(target, [3]uint32{inA, inB, inC})
-			a.ensureDefaultL2Entry()
 			a.Regs[RegTblData0] = readMethodBits | (1 << 12) | uint32(target)
 		} else {
 			a.Regs[RegTblData0] = readMethodBits

@@ -437,8 +437,8 @@ func TestMacFwdTblInMemory(t *testing.T) {
 					t.Fatalf("GET %s truncated response (missing </html>):\n%s", ep, string(body))
 				}
 				if ep == "/mac.cgi?page=fwd_tbl" {
-					if !strings.Contains(strings.ToUpper(string(body)), "52:54:00:12:34:56") && !strings.Contains(strings.ToUpper(string(body)), "52-54-00-12-34-56") {
-						t.Fatalf("GET %s missing learned MAC entry:\n%s", ep, string(body))
+					if !strings.Contains(strings.ToUpper(string(body)), "02:00:5E:10:00:FE") && !strings.Contains(strings.ToUpper(string(body)), "02-00-5E-10-00-FE") {
+						t.Fatalf("GET %s missing gVisor's learned MAC entry:\n%s", ep, string(body))
 					}
 					if strings.Contains(string(body), "<td></td>") || strings.Contains(string(body), "<td ></td>") {
 						t.Fatalf("GET %s has empty table cell (unmapped port):\n%s", ep, string(body))

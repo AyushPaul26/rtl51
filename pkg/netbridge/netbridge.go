@@ -29,14 +29,16 @@ import (
 )
 
 const (
-	nicID   tcpip.NICID = 1
-	hostMAC             = "\x02\x00\x5e\x10\x00\xfe"
+	nicID          tcpip.NICID = 1
+	hostMAC                    = "\x02\x00\x5e\x10\x00\xfe"
+	managementPort             = 4 // chip port 4 is an untagged VLAN 1 member on every board
 )
 
 // Bridge connects a gVisor user-space TCP/IP stack (ARP + IPv4 + ICMP + TCP)
-// to the emulated RTL837x NIC DMA ring via raw Ethernet frames.
+// to the emulated RTL837x switch as a host on managementPort, via the forwarding engine.
 type Bridge struct {
 	soc    *rtl837x.SoC
+	attach *rtl837x.Attachment
 	stack  *stack.Stack
 	chanEP *channel.Endpoint
 	ctx    context.Context
@@ -50,7 +52,7 @@ type Bridge struct {
 	configuredSub map[[3]byte]bool
 }
 
-// NewBridge creates a gVisor L2/L3/L4 network bridge attached to soc.NIC.
+// NewBridge creates a gVisor L2/L3/L4 network bridge attached to managementPort on soc's forwarding engine.
 func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
@@ -81,6 +83,7 @@ func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 
 	b := &Bridge{
 		soc:           soc,
+		attach:        soc.Attach(managementPort),
 		stack:         s,
 		chanEP:        chanEP,
 		switchIP:      initialIP,
@@ -105,10 +108,12 @@ func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 	b.ctx = ctx
 	b.cancel = cancel
 
-	// Hook switch TX -> gVisor RX
-	soc.NIC.OnTXFrame = b.onSwitchTXFrame
+	// Pump frames the engine sends out managementPort -> gVisor RX.
+	b.wg.Go(func() {
+		b.rxLoop(ctx)
+	})
 
-	// Pump gVisor TX -> switch RX
+	// Pump gVisor TX -> the engine's ingress on managementPort.
 	b.wg.Go(func() {
 		b.txLoop(ctx)
 	})
@@ -165,7 +170,7 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 				copy(reply[28:32], targetIP[:])
 				copy(reply[32:38], senderMAC)
 				copy(reply[38:42], ip4[:])
-				b.soc.NIC.InjectRXFrame(reply, 4)
+				b.soc.IngressFrame(managementPort, reply)
 			}
 		}
 	case 0x0800: // IPv4: learn switch's source IPv4 address at offset 14+12 = 26..30
@@ -176,7 +181,7 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 				b.learnSwitchIP(ip4)
 			}
 			if reply := b.handleSwitchDHCP(frame); len(reply) > 0 {
-				b.soc.NIC.InjectRXFrame(reply, 4)
+				b.soc.IngressFrame(managementPort, reply)
 				return
 			}
 			// If the switch changed its IP mid-connection (e.g. inside POST /ip.cgi),
@@ -435,8 +440,20 @@ func (b *Bridge) txLoop(ctx context.Context) {
 		view.Release()
 		pkt.DecRef()
 		if len(raw) >= 14 {
-			// Inject on physical switchcore port 4 (internal 2.5G PHY port valid across all RTL8372/8372N/8373 models)
-			b.soc.NIC.InjectRXFrame(raw, 4)
+			// Enter through the forwarding engine on managementPort, like any other host's frame.
+			b.soc.IngressFrame(managementPort, raw)
+		}
+	}
+}
+
+// rxLoop delivers frames the engine sends out managementPort into gVisor's receive path.
+func (b *Bridge) rxLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case frame := <-b.attach.RX:
+			b.onSwitchTXFrame(frame)
 		}
 	}
 }
@@ -690,4 +707,5 @@ func (b *Bridge) Close() {
 	b.chanEP.Close()
 	b.wg.Wait()
 	b.stack.Close()
+	b.soc.Detach(managementPort)
 }

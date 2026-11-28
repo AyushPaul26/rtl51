@@ -53,7 +53,7 @@ func TestL2WriteOutOfRangeEntryDoesNotPanic(t *testing.T) {
 	if a.L2Table[idx] != rec {
 		t.Fatalf("L2Table[%d] = %08X, want %08X", idx, a.L2Table[idx], rec)
 	}
-	if a.Regs[RegL2LearnCnt] != 2 {
-		t.Fatalf("RegL2LearnCnt = %d, want 2", a.Regs[RegL2LearnCnt])
+	if a.Regs[RegL2LearnCnt] != 1 {
+		t.Fatalf("RegL2LearnCnt = %d, want 1", a.Regs[RegL2LearnCnt])
 	}
 }
