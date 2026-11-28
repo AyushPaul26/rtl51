@@ -24,6 +24,8 @@ const (
 
 	nicTXSlots      = NICTXRingBytes / 8 // 512 8-byte slots
 	maxRXQueueDepth = 256                // drop incoming frames past this, like a full hardware ring
+
+	netbridgeInjectPort = 4 // front port the netbridge host sits on (its InjectRXFrame srcPort)
 )
 
 // NIC emulates the RTL8372/RTL8373 CPU port ring buffer DMA engine and Realtek 0x8899 frame tagger.
@@ -221,6 +223,15 @@ func (n *NIC) extractTXFrameLocked() []byte {
 	} else {
 		eth = make([]byte, len(raw))
 		copy(eth, raw)
+	}
+
+	// TEMPORARY until real per-port egress untagging exists: drop the 802.1Q tag when the
+	// netbridge CPU-injection port is an untagged member (VLAN entry bits 19:10) of its VID.
+	if len(eth) >= 18 && binary.BigEndian.Uint16(eth[12:14]) == 0x8100 {
+		vid := binary.BigEndian.Uint16(eth[14:16]) & 0x0FFF
+		if n.asic.VLANTable[vid]&(1<<(10+netbridgeInjectPort)) != 0 {
+			eth = append(eth[:12], eth[16:]...)
+		}
 	}
 
 	// If ASIC checksum offload is requested (offloadFlags & 0x07 != 0), compute IPv4 & TCP/UDP checksums

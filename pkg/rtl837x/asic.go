@@ -87,7 +87,7 @@ const (
 type ASIC struct {
 	Regs      [65536]uint32
 	VLANTable [4096]uint32
-	L2Table   [4096][3]uint32
+	L2Table   [4096][3]uint32   // hashed SRAM only; the 64 CAM slots (4096..4159) are never allocated and always miss
 	SDSRegs   map[uint32]uint16 // key: (sdsID<<16) | (page<<8) | reg
 	PHYRegs   map[uint32]uint16 // key: (phyID<<24) | (dev<<16) | reg
 	PHYSRAM   map[uint32]uint16 // key: (phyID<<16) | sramAddr
@@ -425,18 +425,18 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 		a.Regs[RegL2FlushCtrl] = val &^ 0x10000
 
 	case RegTblCtrl:
-		// Bytes: EE EE TT CC (Entry: bits 31:16, Table: bits 15:8, Cmd: bits 7:0; bit 0 = EXEC, bit 1 = WRITE)
+		// Entry: bits 28:16, Table: bits 15:8, Cmd: bits 7:0 (bit 0 = EXEC, bit 1 = WRITE)
 		if (val & 0x01) != 0 {
-			entry := (val >> 16) & 0x3FFF
+			entry := (val >> 16) & 0x1FFF
 			tblType := (val >> 8) & 0xFF
 			isWrite := (val & 0x02) != 0
 			switch tblType {
 			case 0x03: // TBL_VLAN
 				vlanIdx := entry & 0x0FFF
+				// Entry word goes in via WRITE_DATA0 (0x5CB8) and out via READ_DATA0 (0x5CCC); 0x5CB0 is L2-only.
 				if isWrite {
-					a.VLANTable[vlanIdx] = a.Regs[RegTblData0]
+					a.VLANTable[vlanIdx] = a.Regs[RegTblDataInA]
 				} else {
-					a.Regs[RegTblData0] = a.VLANTable[vlanIdx]
 					a.Regs[RegL2DataOutA] = a.VLANTable[vlanIdx]
 				}
 			case 0x04: // TBL_L2_UNICAST
@@ -465,7 +465,7 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 			}
 		}
 		if target < 0 {
-			// entry is 14 bits wide; out-of-range slots fall back to the first free one.
+			// entry is 13 bits wide; CAM and out-of-range slots fall back to the first free SRAM one.
 			if entry >= 0 && entry < len(a.L2Table) && !a.isL2EntryValid(entry) {
 				target = entry
 			} else {
@@ -518,11 +518,12 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 			a.Regs[RegL2DataOutA] = 0
 			a.Regs[RegL2DataOutB] = 0
 			a.Regs[RegL2DataOutC] = 0
-			a.Regs[RegTblData0] = readMethodBits | uint32(entry)
+			// TBL_ADDR is 12 bits, so a CAM index must not leak into the hit bit.
+			a.Regs[RegTblData0] = readMethodBits | (uint32(entry) & 0x0FFF)
 		}
 
 	case 2, 3: // LUT_READ_METHOD_NEXT_ADDRESS, LUT_READ_METHOD_NEXT_L2UC
-		// Bound the circular scan to entries ever written instead of always walking all 4096.
+		// Wraps like HW: end-of-table is an index below start (SDK dal_rtl8373_l2_addr_next_get, vendor mac.cgi).
 		limit := a.highestL2Idx + 1
 		start := entry
 		if start >= limit {

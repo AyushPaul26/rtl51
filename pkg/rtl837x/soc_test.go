@@ -210,3 +210,50 @@ func TestInspectHasivoPSE(t *testing.T) {
 	}
 	t.Logf("Hasivo PoE boot output:\n%s", out)
 }
+
+func TestBootProgramsVLAN1(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	for _, tc := range []struct {
+		fw   string
+		want uint32
+	}{
+		{"SWTG118AS-v2.0.bin", 0x0207FFFF},
+		{"SWTG018AS-A-v2.0.1.bin", 0x0207FFFF},
+		{"S25G2109F-240710EN-U.bin", 0x0207FFFF},
+		{"S600WP-4GT-2SX-SEV1.9.bin", 0x0207E3F8},
+		{"SWTG115AS-v2.0.bin", 0x0207E3F8},
+		{"HRRF_V200.2.5_ZX310S-4T2XH_0422.bin", 0x0207E3F8},
+	} {
+		t.Run(tc.fw, func(t *testing.T) {
+			raw, info, err := firmware.LoadReadOnly("../../firmwares/" + tc.fw)
+			if err != nil {
+				t.Fatalf("LoadReadOnly failed: %v", err)
+			}
+			var serialLog bytes.Buffer
+			soc, err := NewSoC(raw, info, &serialLog)
+			if err != nil {
+				t.Fatalf("NewSoC failed: %v", err)
+			}
+			var booted bool
+			for range 2500 {
+				soc.StepBatch(50_000)
+				out := serialLog.String()
+				if strings.Contains(out, "Please input uboot password") || strings.Contains(out, "calibrate Pass!") {
+					booted = true
+					break
+				}
+			}
+			if !booted {
+				t.Fatalf("did not boot:\n%s", serialLog.String())
+			}
+			for range 50 {
+				soc.StepBatch(50_000)
+			}
+			if got := soc.ASIC.VLANTable[1]; got != tc.want {
+				t.Fatalf("VLANTable[1] = 0x%08X, want 0x%08X", got, tc.want)
+			}
+		})
+	}
+}
