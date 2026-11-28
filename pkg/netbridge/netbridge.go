@@ -39,6 +39,7 @@ type Bridge struct {
 	soc    *rtl837x.SoC
 	stack  *stack.Stack
 	chanEP *channel.Endpoint
+	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
@@ -101,6 +102,7 @@ func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
+	b.ctx = ctx
 	b.cancel = cancel
 
 	// Hook switch TX -> gVisor RX
@@ -356,9 +358,9 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 
 	// BOOTP payload
 	outBOOTP := outUDP[8:]
-	outBOOTP[0] = 2 // BOOTREPLY
-	outBOOTP[1] = 1 // Ethernet
-	outBOOTP[2] = 6 // MAC length
+	outBOOTP[0] = 2                     // BOOTREPLY
+	outBOOTP[1] = 1                     // Ethernet
+	outBOOTP[2] = 6                     // MAC length
 	copy(outBOOTP[4:8], bootp[4:8])     // xid
 	copy(outBOOTP[10:12], bootp[10:12]) // flags
 	copy(outBOOTP[16:20], assignIP[:])  // yiaddr
@@ -472,8 +474,13 @@ func (b *Bridge) StartTCPProxy(ctx context.Context, hostAddr string, switchPort 
 	if err != nil {
 		return nil, err
 	}
+	// Stop on either the caller's ctx or Close, so Close never waits on a ctx it doesn't own.
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(b.ctx, cancel)
 	b.wg.Go(func() {
 		<-ctx.Done()
+		stop()
+		cancel()
 		_ = ln.Close()
 	})
 	b.wg.Go(func() {

@@ -184,17 +184,19 @@ func (s *SoC) pumpUARTRX() {
 	}
 }
 
+// secCounterShift sets the 1 Hz second counter period to 2^21 cycles.
+const secCounterShift = 21
+
 // StepBatch executes up to n instructions and increments the hardware 1-second counter periodically.
 func (s *SoC) StepBatch(n int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	for range n {
 		s.pumpUARTRX()
+		prev := s.CPU.Cycles
 		s.CPU.Step()
-		// Every ~2,000,000 cycles, increment the Switchcore 1 Hz second counter (0x06F4)
-		if (s.CPU.Cycles & 0x1FFFFF) == 0 {
-			s.ASIC.Regs[RegSecCounter]++
-		}
+		// Count boundaries crossed; multi-cycle instructions can skip an exact multiple.
+		s.ASIC.Regs[RegSecCounter] += uint32(s.CPU.Cycles>>secCounterShift - prev>>secCounterShift)
 	}
 }
 

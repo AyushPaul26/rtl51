@@ -32,12 +32,16 @@ func bootEmulator(soc *rtl837x.SoC, httpAddr, writeFlashPath string, maxCycles u
 			ln.Addr().String(), bridge.SwitchIP(), soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
 	}
 
-	// Read stdin lines and forward to emulated UART RX
+	// Read stdin lines and forward to emulated UART RX. A blocked Read can't be interrupted,
+	// so this goroutine outlives bootEmulator until the next input or process exit.
 	go func() {
 		reader := bufio.NewReader(os.Stdin)
 		buf := make([]byte, 64)
 		for {
 			n, err := reader.Read(buf)
+			if ctx.Err() != nil {
+				return
+			}
 			if n > 0 {
 				for _, b := range buf[:n] {
 					if b == '\n' {

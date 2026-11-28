@@ -465,7 +465,8 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 			}
 		}
 		if target < 0 {
-			if !a.isL2EntryValid(entry) {
+			// entry is 14 bits wide; out-of-range slots fall back to the first free one.
+			if entry >= 0 && entry < len(a.L2Table) && !a.isL2EntryValid(entry) {
 				target = entry
 			} else {
 				for i := 1; i < len(a.L2Table); i++ {
