@@ -1,0 +1,439 @@
+package mcs51
+
+import (
+	"testing"
+)
+
+func newFlatCPU(code []byte) *CPU {
+	var rom [65536]byte
+	copy(rom[:], code)
+	return NewCPU(func(pc uint16) byte {
+		return rom[pc]
+	})
+}
+
+func TestArithmeticAndFlags(t *testing.T) {
+	t.Run("ADD_ADDC_Flags", func(t *testing.T) {
+		// MOV A, #0x7F; ADD A, #0x01 -> A=0x80, CY=0, AC=1, OV=1, P=1
+		// ADDC A, #0x80 -> A=0x00, CY=1, AC=0, OV=1, P=0
+		// ADDC A, #0x05 -> A=0x06 (includes CY=1), CY=0, AC=0, OV=0, P=0
+		cpu := newFlatCPU([]byte{
+			0x74, 0x7F, // MOV A, #0x7F
+			0x24, 0x01, // ADD A, #0x01
+			0x34, 0x80, // ADDC A, #0x80
+			0x34, 0x05, // ADDC A, #0x05
+		})
+		cpu.Step() // MOV
+		cpu.Step() // ADD
+		if cpu.A() != 0x80 || cpu.CY() || !cpu.AC() || !cpu.OV() || (cpu.PSW()&PSW_P) == 0 {
+			t.Fatalf("after 0x7F+0x01: A=0x%02x CY=%v AC=%v OV=%v PSW=0x%02x", cpu.A(), cpu.CY(), cpu.AC(), cpu.OV(), cpu.PSW())
+		}
+		cpu.Step() // ADDC A, #0x80
+		if cpu.A() != 0x00 || !cpu.CY() || cpu.AC() || !cpu.OV() || (cpu.PSW()&PSW_P) != 0 {
+			t.Fatalf("after 0x80+0x80: A=0x%02x CY=%v AC=%v OV=%v PSW=0x%02x", cpu.A(), cpu.CY(), cpu.AC(), cpu.OV(), cpu.PSW())
+		}
+		cpu.Step() // ADDC A, #0x05 (with CY=1)
+		if cpu.A() != 0x06 || cpu.CY() || cpu.AC() || cpu.OV() || (cpu.PSW()&PSW_P) != 0 {
+			t.Fatalf("after 0x00+0x05+1: A=0x%02x CY=%v AC=%v OV=%v PSW=0x%02x", cpu.A(), cpu.CY(), cpu.AC(), cpu.OV(), cpu.PSW())
+		}
+	})
+
+	t.Run("SUBB_Flags", func(t *testing.T) {
+		// CLR C; MOV A, #0x80; SUBB A, #0x01 -> A=0x7F, CY=0, AC=1, OV=1
+		// SUBB A, #0x80 -> A=0xFF, CY=1, AC=0, OV=0
+		cpu := newFlatCPU([]byte{
+			0xC3,       // CLR C
+			0x74, 0x80, // MOV A, #0x80
+			0x94, 0x01, // SUBB A, #0x01
+			0x94, 0x80, // SUBB A, #0x80
+		})
+		for range 3 {
+			cpu.Step()
+		}
+		if cpu.A() != 0x7F || cpu.CY() || !cpu.AC() || !cpu.OV() {
+			t.Fatalf("after 0x80-0x01: A=0x%02x CY=%v AC=%v OV=%v", cpu.A(), cpu.CY(), cpu.AC(), cpu.OV())
+		}
+		cpu.Step()
+		if cpu.A() != 0xFF || !cpu.CY() || cpu.AC() || !cpu.OV() {
+			t.Fatalf("after 0x7F-0x80: A=0x%02x CY=%v AC=%v OV=%v", cpu.A(), cpu.CY(), cpu.AC(), cpu.OV())
+		}
+	})
+
+	t.Run("DA_A_BCD", func(t *testing.T) {
+		// BCD 0x58 + 0x47 = 105 (0x05 with CY=1)
+		cpu := newFlatCPU([]byte{
+			0x74, 0x58, // MOV A, #0x58
+			0x24, 0x47, // ADD A, #0x47
+			0xD4, // DA A
+		})
+		for range 3 {
+			cpu.Step()
+		}
+		if cpu.A() != 0x05 || !cpu.CY() {
+			t.Fatalf("DA A failed: got A=0x%02x CY=%v, want A=0x05 CY=true", cpu.A(), cpu.CY())
+		}
+	})
+
+	t.Run("MUL_DIV_AB", func(t *testing.T) {
+		cpu := newFlatCPU([]byte{
+			0x74, 0x41, // MOV A, #0x41
+			0x75, 0xF0, 0x05, // MOV B, #0x05
+			0xA4,             // MUL AB -> 0x0145 (A=0x45, B=0x01, OV=1, CY=0)
+			0x75, 0xF0, 0x0A, // MOV B, #0x0A
+			0x84, // DIV AB -> 0x45 / 10 = 6 rem 9 (A=6, B=9, OV=0, CY=0)
+		})
+		for range 3 {
+			cpu.Step()
+		}
+		if cpu.A() != 0x45 || cpu.B() != 0x01 || !cpu.OV() || cpu.CY() {
+			t.Fatalf("MUL AB failed: A=0x%02x B=0x%02x OV=%v CY=%v", cpu.A(), cpu.B(), cpu.OV(), cpu.CY())
+		}
+		for range 2 {
+			cpu.Step()
+		}
+		if cpu.A() != 6 || cpu.B() != 9 || cpu.OV() || cpu.CY() {
+			t.Fatalf("DIV AB failed: A=%d B=%d OV=%v CY=%v", cpu.A(), cpu.B(), cpu.OV(), cpu.CY())
+		}
+	})
+}
+
+func TestMOVDirectSrcDstAndBankTrampoline(t *testing.T) {
+	// Test Keil C51 bank switch trampoline sequence from SWTG118AS-v2.bin CODE 0x0103:
+	// 85 96 bb  MOV 0xBB, 0x96  (src=0x96 PSBANK, dst=0xBB SFR_BANK_RET)
+	// 75 96 03  MOV 0x96, #0x03
+	// 85 bb 96  MOV 0x96, 0xBB  (src=0xBB, dst=0x96)
+	cpu := newFlatCPU([]byte{
+		0x85, 0x96, 0xBB,
+		0x75, 0x96, 0x03,
+		0x85, 0xBB, 0x96,
+	})
+	cpu.WriteDirect(0x96, 0x01)
+	cpu.Step() // MOV 0xBB, 0x96
+	if got := cpu.ReadDirect(0xBB); got != 0x01 {
+		t.Fatalf("after MOV 0xBB, 0x96: 0xBB = 0x%02x, want 0x01", got)
+	}
+	cpu.Step() // MOV 0x96, #0x03
+	if got := cpu.ReadDirect(0x96); got != 0x03 {
+		t.Fatalf("after MOV 0x96, #3: 0x96 = 0x%02x, want 0x03", got)
+	}
+	cpu.Step() // MOV 0x96, 0xBB
+	if got := cpu.ReadDirect(0x96); got != 0x01 {
+		t.Fatalf("after MOV 0x96, 0xBB: 0x96 = 0x%02x, want 0x01", got)
+	}
+}
+
+func TestBitOperationsAndSFRHook(t *testing.T) {
+	var triggered bool
+	cpu := newFlatCPU([]byte{
+		0xD2, 0x82, // SETB 0x82 (SFR 0x80 bit 2 = SFR_FLASH_EXEC_GO)
+		0x20, 0x80, 0xFD, // JB 0x80, $ (wait while SFR 0x80 bit 0 == 1)
+		0x74, 0x42, // MOV A, #0x42
+	})
+	cpu.SetSFRHooks(0x80, nil, func(c *CPU, addr, val byte) {
+		if (val & (1 << 2)) != 0 {
+			triggered = true
+			// Clear busy bit 0 and go bit 2
+			c.SetRawSFR(0x80, val&^0x05)
+		} else {
+			c.SetRawSFR(0x80, val)
+		}
+	})
+	for range 3 {
+		cpu.Step()
+	}
+	if !triggered || cpu.A() != 0x42 {
+		t.Fatalf("SFR bit hook failed: triggered=%v, A=0x%02x", triggered, cpu.A())
+	}
+}
+
+func TestTimer1AndInterruptPriorityPreemption(t *testing.T) {
+	// Layout:
+	// 0x0000: SJMP 0x0040 (main loop)
+	// 0x000B (VecTimer0, low-priority):
+	//   INC 0x30 (record Timer0 ISR entry)
+	//   ; While inside low-priority Timer0 ISR, Timer1 overflows and preempts Timer0 ISR!
+	//   NOP
+	//   NOP
+	//   MOV 0x32, 0x31 (copy Timer1 ISR counter into 0x32 BEFORE Timer0 ISR exits, proving preemption!)
+	//   RETI
+	// 0x001B (VecTimer1, high-priority via IP.3 = PT1):
+	//   INC 0x31 (record Timer1 ISR entry)
+	//   RETI
+	var rom [256]byte
+	rom[0x0000] = 0x80
+	rom[0x0001] = 0x3E // SJMP 0x0040
+
+	// 0x000B: Timer 0 ISR vector -> jump to 0x0050
+	rom[0x000B] = 0x02
+	rom[0x000C] = 0x00
+	rom[0x000D] = 0x50 // LJMP 0x0050
+
+	// 0x001B: Timer 1 ISR (high priority)
+	rom[0x001B] = 0x05
+	rom[0x001C] = 0x31 // INC 0x31
+	rom[0x001D] = 0x32 // RETI
+
+	// 0x0040: Main loop
+	rom[0x0040] = 0x80
+	rom[0x0041] = 0xFE // SJMP $
+
+	// 0x0050: Timer 0 ISR body (low priority)
+	rom[0x0050] = 0x05
+	rom[0x0051] = 0x30 // INC 0x30
+	// Burn 12 cycles (12 NOPs) so Timer 1 ticks and overflows while still inside Timer 0 ISR
+	for i := range 12 {
+		rom[0x0052+i] = 0x00 // NOP
+	}
+	rom[0x005E] = 0x85
+	rom[0x005F] = 0x31
+	rom[0x0060] = 0x32 // MOV 0x32, 0x31 (src=0x31, dst=0x32)
+	rom[0x0061] = 0x32 // RETI
+
+	cpu := newFlatCPU(rom[:])
+	// Enable EA (IE.7), ET1 (IE.3), ET0 (IE.1) -> 0x8A
+	cpu.SetRawSFR(SFR_IE, 0x8A)
+	// Set PT1 (IP.3 = 1) high priority, PT0 (IP.1 = 0) low priority -> 0x08
+	cpu.SetRawSFR(SFR_IP, 0x08)
+	// TMOD: Timer 1 in Mode 1 (16-bit, 0x10), Timer 0 in Mode 1 (16-bit, 0x01) -> 0x11
+	cpu.SetRawSFR(SFR_TMOD, 0x11)
+	// Timer 0 about to overflow in 1 tick (0xFFFF), Timer 1 about to overflow in 2 ticks (0xFFFE)
+	cpu.SetRawSFR(SFR_TH0, 0xFF)
+	cpu.SetRawSFR(SFR_TL0, 0xFF)
+	cpu.SetRawSFR(SFR_TH1, 0xFF)
+	cpu.SetRawSFR(SFR_TL1, 0xFE)
+	// Start TR0 (TCON.4) and TR1 (TCON.6) -> 0x50
+	cpu.SetRawSFR(SFR_TCON, 0x50)
+
+	for range 30 {
+		cpu.Step()
+	}
+
+	if cpu.IRAM[0x30] != 1 {
+		t.Fatalf("Timer 0 ISR count = %d, want 1", cpu.IRAM[0x30])
+	}
+	if cpu.IRAM[0x31] != 1 {
+		t.Fatalf("Timer 1 ISR count = %d, want 1", cpu.IRAM[0x31])
+	}
+	if cpu.IRAM[0x32] != 1 {
+		t.Fatalf("High-priority Timer 1 ISR did not preempt low-priority Timer 0 ISR (0x32 = %d, want 1)", cpu.IRAM[0x32])
+	}
+	if cpu.irqActiveMask != 0 {
+		t.Fatalf("irqActiveMask after both RETIs = 0x%02x, want 0", cpu.irqActiveMask)
+	}
+}
+
+func TestOpcodeTable(t *testing.T) {
+	cases := []struct {
+		name  string
+		code  []byte
+		setup func(c *CPU)
+		check func(t *testing.T, c *CPU)
+	}{
+		{"MOV_Rn_imm", []byte{0x78, 0x11}, nil, func(t *testing.T, c *CPU) { // MOV R0, #0x11
+			if c.R(0) != 0x11 {
+				t.Fatalf("R0 = 0x%02x, want 0x11", c.R(0))
+			}
+		}},
+		{"MOV_direct_imm", []byte{0x75, 0x40, 0x22}, nil, func(t *testing.T, c *CPU) { // MOV 0x40, #0x22
+			if got := c.ReadDirect(0x40); got != 0x22 {
+				t.Fatalf("0x40 = 0x%02x, want 0x22", got)
+			}
+		}},
+		{"MOV_indirect_imm", []byte{0x76, 0x33}, func(c *CPU) { c.SetR(0, 0x50) }, func(t *testing.T, c *CPU) { // MOV @R0, #0x33
+			if got := c.ReadIndirect(0x50); got != 0x33 {
+				t.Fatalf("@R0 = 0x%02x, want 0x33", got)
+			}
+		}},
+		{"MOV_A_direct", []byte{0xE5, 0x40}, func(c *CPU) { c.WriteDirect(0x40, 0x77) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x77 {
+				t.Fatalf("A = 0x%02x, want 0x77", c.A())
+			}
+		}},
+		{"ADD_A_imm", []byte{0x24, 0x05}, func(c *CPU) { c.SetA(0x10) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x15 {
+				t.Fatalf("A = 0x%02x, want 0x15", c.A())
+			}
+		}},
+		{"ADD_A_direct", []byte{0x25, 0x40}, func(c *CPU) { c.SetA(0x10); c.WriteDirect(0x40, 0x05) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x15 {
+				t.Fatalf("A = 0x%02x, want 0x15", c.A())
+			}
+		}},
+		{"ADD_A_indirect", []byte{0x26}, func(c *CPU) { c.SetA(0x10); c.SetR(0, 0x50); c.WriteIndirect(0x50, 0x05) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x15 {
+				t.Fatalf("A = 0x%02x, want 0x15", c.A())
+			}
+		}},
+		{"ADD_A_Rn", []byte{0x28}, func(c *CPU) { c.SetA(0x10); c.SetR(0, 0x05) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x15 {
+				t.Fatalf("A = 0x%02x, want 0x15", c.A())
+			}
+		}},
+		{"ANL_A_imm", []byte{0x54, 0x0F}, func(c *CPU) { c.SetA(0xF5) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0x05 {
+				t.Fatalf("A = 0x%02x, want 0x05", c.A())
+			}
+		}},
+		{"ANL_direct_A", []byte{0x52, 0x40}, func(c *CPU) { c.SetA(0x0F); c.WriteDirect(0x40, 0xF5) }, func(t *testing.T, c *CPU) {
+			if got := c.ReadDirect(0x40); got != 0x05 {
+				t.Fatalf("0x40 = 0x%02x, want 0x05", got)
+			}
+		}},
+		{"ORL_A_imm", []byte{0x44, 0x0F}, func(c *CPU) { c.SetA(0xF0) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0xFF {
+				t.Fatalf("A = 0x%02x, want 0xFF", c.A())
+			}
+		}},
+		{"ORL_direct_imm", []byte{0x43, 0x40, 0x0F}, func(c *CPU) { c.WriteDirect(0x40, 0xF0) }, func(t *testing.T, c *CPU) {
+			if got := c.ReadDirect(0x40); got != 0xFF {
+				t.Fatalf("0x40 = 0x%02x, want 0xFF", got)
+			}
+		}},
+		{"XRL_A_imm", []byte{0x64, 0xFF}, func(c *CPU) { c.SetA(0x0F) }, func(t *testing.T, c *CPU) {
+			if c.A() != 0xF0 {
+				t.Fatalf("A = 0x%02x, want 0xF0", c.A())
+			}
+		}},
+		{"XRL_direct_A", []byte{0x62, 0x40}, func(c *CPU) { c.SetA(0xFF); c.WriteDirect(0x40, 0x0F) }, func(t *testing.T, c *CPU) {
+			if got := c.ReadDirect(0x40); got != 0xF0 {
+				t.Fatalf("0x40 = 0x%02x, want 0xF0", got)
+			}
+		}},
+		{"SJMP", []byte{0x80, 0x05}, nil, func(t *testing.T, c *CPU) { // SJMP +5 from PC=2
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7", c.PC)
+			}
+		}},
+		{"AJMP", []byte{0x01, 0x10}, nil, func(t *testing.T, c *CPU) { // AJMP within page -> addr11=0x010
+			if c.PC != 0x0010 {
+				t.Fatalf("PC = 0x%04x, want 0x0010", c.PC)
+			}
+		}},
+		{"LJMP", []byte{0x02, 0x12, 0x34}, nil, func(t *testing.T, c *CPU) {
+			if c.PC != 0x1234 {
+				t.Fatalf("PC = 0x%04x, want 0x1234", c.PC)
+			}
+		}},
+		{"JZ_taken", []byte{0x60, 0x05}, func(c *CPU) { c.SetA(0) }, func(t *testing.T, c *CPU) {
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7 (branch taken)", c.PC)
+			}
+		}},
+		{"JZ_not_taken", []byte{0x60, 0x05}, func(c *CPU) { c.SetA(1) }, func(t *testing.T, c *CPU) {
+			if c.PC != 2 {
+				t.Fatalf("PC = %d, want 2 (branch not taken)", c.PC)
+			}
+		}},
+		{"JNZ_taken", []byte{0x70, 0x05}, func(c *CPU) { c.SetA(1) }, func(t *testing.T, c *CPU) {
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7 (branch taken)", c.PC)
+			}
+		}},
+		{"JC_taken", []byte{0x40, 0x05}, func(c *CPU) { c.SetCY(true) }, func(t *testing.T, c *CPU) {
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7 (branch taken)", c.PC)
+			}
+		}},
+		{"JNC_taken", []byte{0x50, 0x05}, func(c *CPU) { c.SetCY(false) }, func(t *testing.T, c *CPU) {
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7 (branch taken)", c.PC)
+			}
+		}},
+		{"JB_taken", []byte{0x20, 0x00, 0x05}, func(c *CPU) { c.WriteBit(0x00, true) }, func(t *testing.T, c *CPU) {
+			if c.PC != 8 {
+				t.Fatalf("PC = %d, want 8 (branch taken)", c.PC)
+			}
+		}},
+		{"JNB_taken", []byte{0x30, 0x00, 0x05}, func(c *CPU) { c.WriteBit(0x00, false) }, func(t *testing.T, c *CPU) {
+			if c.PC != 8 {
+				t.Fatalf("PC = %d, want 8 (branch taken)", c.PC)
+			}
+		}},
+		{"JBC_clears_bit", []byte{0x10, 0x00, 0x05}, func(c *CPU) { c.WriteBit(0x00, true) }, func(t *testing.T, c *CPU) {
+			if c.PC != 8 {
+				t.Fatalf("PC = %d, want 8 (branch taken)", c.PC)
+			}
+			if c.ReadBit(0x00) {
+				t.Fatal("bit 0x00 not cleared by JBC")
+			}
+		}},
+		{"CJNE_equal_not_taken", []byte{0xB4, 0x10, 0x05}, func(c *CPU) { c.SetA(0x10) }, func(t *testing.T, c *CPU) {
+			if c.PC != 3 {
+				t.Fatalf("PC = %d, want 3 (branch not taken on equal)", c.PC)
+			}
+			if c.CY() {
+				t.Fatal("CY set on equal comparison, want false")
+			}
+		}},
+		{"CJNE_less_taken_sets_CY", []byte{0xB4, 0x10, 0x05}, func(c *CPU) { c.SetA(0x05) }, func(t *testing.T, c *CPU) {
+			if c.PC != 8 {
+				t.Fatalf("PC = %d, want 8 (branch taken, A < imm)", c.PC)
+			}
+			if !c.CY() {
+				t.Fatal("CY not set when A < imm")
+			}
+		}},
+		{"DJNZ_Rn_wrap_0x01_no_branch", []byte{0xD8, 0x05}, func(c *CPU) { c.SetR(0, 0x01) }, func(t *testing.T, c *CPU) { // DJNZ R0: 0x01 -> 0x00
+			if c.R(0) != 0x00 {
+				t.Fatalf("R0 = 0x%02x, want 0x00", c.R(0))
+			}
+			if c.PC != 2 {
+				t.Fatalf("PC = %d, want 2 (no branch, R0 reached 0)", c.PC)
+			}
+		}},
+		{"DJNZ_Rn_wrap_0x00_branches", []byte{0xD8, 0x05}, func(c *CPU) { c.SetR(0, 0x00) }, func(t *testing.T, c *CPU) { // DJNZ R0: 0x00 -> 0xFF (wraps, nonzero)
+			if c.R(0) != 0xFF {
+				t.Fatalf("R0 = 0x%02x, want 0xFF", c.R(0))
+			}
+			if c.PC != 7 {
+				t.Fatalf("PC = %d, want 7 (branch taken, R0 wrapped to nonzero)", c.PC)
+			}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cpu := newFlatCPU(tc.code)
+			if tc.setup != nil {
+				tc.setup(cpu)
+			}
+			cpu.Step()
+			tc.check(t, cpu)
+		})
+	}
+}
+
+func TestTimerTicksOncePerMachineCycle(t *testing.T) {
+	// 5 NOPs = 5 machine cycles; Timer 0 in 16-bit mode (TMOD=0x01) must advance by exactly 5.
+	cpu := newFlatCPU([]byte{0x00, 0x00, 0x00, 0x00, 0x00})
+	cpu.SetRawSFR(SFR_TMOD, 0x01)
+	cpu.SetRawSFR(SFR_TCON, 0x10) // TR0 = 1
+	for range 5 {
+		cpu.Step()
+	}
+	got := (uint16(cpu.RawSFR(SFR_TH0)) << 8) | uint16(cpu.RawSFR(SFR_TL0))
+	if got != 5 {
+		t.Fatalf("Timer 0 after 5 machine cycles = %d, want 5", got)
+	}
+}
+
+func TestTimer2AutoReloadToZero(t *testing.T) {
+	// 3 NOPs = 3 machine cycles; Timer 2 starts at 0xFFFE with RCAP2 = 0, so it overflows once
+	// after 2 cycles and must reload to 0 (not back to the stale pre-overflow value).
+	cpu := newFlatCPU([]byte{0x00, 0x00, 0x00})
+	cpu.SetRawSFR(SFR_TH2, 0xFF)
+	cpu.SetRawSFR(SFR_TL2, 0xFE)
+	cpu.SetRawSFR(SFR_RCAP2H, 0)
+	cpu.SetRawSFR(SFR_RCAP2L, 0)
+	cpu.SetRawSFR(SFR_T2CON, 0x04) // TR2 = 1
+	for range 3 {
+		cpu.Step()
+	}
+	if (cpu.SFR[SFR_T2CON-0x80] & (1 << 7)) == 0 {
+		t.Fatal("TF2 not set after Timer 2 overflow")
+	}
+	got := (uint16(cpu.RawSFR(SFR_TH2)) << 8) | uint16(cpu.RawSFR(SFR_TL2))
+	if got != 1 {
+		t.Fatalf("Timer 2 after overflow at cycle 2 + 1 more cycle = %d, want 1 (reload to 0, then +1)", got)
+	}
+}

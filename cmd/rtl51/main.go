@@ -1,0 +1,188 @@
+package main
+
+import (
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/brennoo/rtl51/pkg/firmware"
+	"github.com/brennoo/rtl51/pkg/rtl837x"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(1)
+	}
+
+	switch os.Args[1] {
+	case "inspect":
+		cmdInspect(os.Args[2:])
+	case "checksum":
+		cmdChecksum(os.Args[2:])
+	case "otp":
+		cmdOTP(os.Args[2:])
+	case "boot":
+		cmdBoot(os.Args[2:])
+	default:
+		usage()
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `Usage: rtl51 <command> [options]
+
+Commands:
+  inspect <firmware.bin>               Inspect firmware layout, checksums, OTP algo, and config
+  checksum [-o out.bin] <firmware.bin> Verify or recalculate firmware header/payload checksums
+  otp [-a 1|2|v1|sirivision] <uid-hex> Generate SPI Flash Security Register (0x48) payload for UID
+  boot [options] <firmware.bin>        Boot and emulate a vanilla switch firmware image
+`)
+}
+
+func cmdInspect(args []string) {
+	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Usage: rtl51 inspect <firmware.bin>")
+		os.Exit(1)
+	}
+	_, info, err := firmware.LoadReadOnly(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Path:              %s\n", info.Path)
+	fmt.Printf("Size:              %d bytes (0x%06X)\n", info.Size, info.Size)
+	fmt.Printf("Active Flash Size: %d bytes (0x%06X)\n", info.ActiveFlashSize, info.ActiveFlashSize)
+	fmt.Printf("Image Kind:        %s\n", info.Kind)
+	fmt.Printf("OTP Security Algo: %s\n", info.OTPAlgo)
+	fmt.Printf("Serial Baudrate:   %d 8N1\n", info.SerialBaud)
+	if info.SerialPassword != "" {
+		fmt.Printf("Serial Password:   %s\n", info.SerialPassword)
+	}
+	if len(info.MAC) == 6 {
+		fmt.Printf("MAC Address:       %s\n", info.MAC)
+		fmt.Printf("IPv4 Address:      %s\n", info.IP)
+		fmt.Printf("Web/Dumb Mode:     0x%02X 0x%02X\n", info.WebDumbMode[0], info.WebDumbMode[1])
+	}
+	if info.Header != nil {
+		fmt.Printf("Runtime Header:\n")
+		fmt.Printf("  Magic:           0x%08X\n", info.Header.Magic)
+		fmt.Printf("  Length:          0x%08X (%d)\n", info.Header.Length, info.Header.Length)
+		fmt.Printf("  Header Sum:      0x%08X (computed: 0x%08X)\n", info.Header.HeaderSum, info.ComputedHeaderSum)
+		fmt.Printf("  Payload Sum:     0x%08X (computed: 0x%08X)\n", info.Header.PayloadSum, info.ComputedPayloadSum)
+		fmt.Printf("  Reserved:        0x%08X\n", info.Header.Reserved)
+		fmt.Printf("  Checksum Valid:  %v\n", info.ChecksumValid)
+	}
+}
+
+func cmdChecksum(args []string) {
+	fs := flag.NewFlagSet("checksum", flag.ExitOnError)
+	outPath := fs.String("o", "", "Write updated firmware image to this path (input file is never modified in place)")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Usage: rtl51 checksum [-o out.bin] <firmware.bin>")
+		os.Exit(1)
+	}
+	raw, info, err := firmware.LoadReadOnly(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if info.Header == nil {
+		fmt.Fprintln(os.Stderr, "Error: image does not have a runtime header")
+		os.Exit(1)
+	}
+	fmt.Printf("Header Sum:  0x%08X (expected 0x%08X)\n", info.Header.HeaderSum, info.ComputedHeaderSum)
+	fmt.Printf("Payload Sum: 0x%08X (expected 0x%08X)\n", info.Header.PayloadSum, info.ComputedPayloadSum)
+	if *outPath != "" {
+		updated, newHdr, err := firmware.UpdateChecksum(raw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error updating checksum: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(*outPath, updated, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "Error writing %s: %v\n", *outPath, err)
+			os.Exit(1)
+		}
+		fmt.Printf("Wrote updated image to %s (HeaderSum=0x%08X, PayloadSum=0x%08X)\n",
+			*outPath, newHdr.HeaderSum, newHdr.PayloadSum)
+		return
+	}
+	if !info.ChecksumValid {
+		os.Exit(1)
+	}
+}
+
+func cmdOTP(args []string) {
+	fs := flag.NewFlagSet("otp", flag.ExitOnError)
+	algoStr := fs.String("a", "1", "OTP algorithm: v1 (encuid.py), 1 (encuid2 -a 1), 2 (encuid2 -a 2), or sirivision")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Usage: rtl51 otp [-a v1|1|2|sirivision] <uid-hex>")
+		os.Exit(1)
+	}
+	uidBytes, err := hex.DecodeString(fs.Arg(0))
+	if err != nil || (len(uidBytes) != 4 && len(uidBytes) != 8) {
+		fmt.Fprintln(os.Stderr, "Error: <uid-hex> must be 8 or 16 hex characters")
+		os.Exit(1)
+	}
+	var uid [8]byte
+	copy(uid[:], uidBytes)
+
+	var algo firmware.OTPAlgo
+	switch *algoStr {
+	case "v1", "0":
+		algo = firmware.OTPAlgoV1
+	case "1":
+		algo = firmware.OTPAlgoV2_1
+	case "2":
+		algo = firmware.OTPAlgoV2_2
+	case "sirivision":
+		algo = firmware.OTPAlgoSirivision
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown algorithm %q\n", *algoStr)
+		os.Exit(1)
+	}
+	otp, err := firmware.GenerateOTP(algo, uid)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if algo == firmware.OTPAlgoV1 || algo == firmware.OTPAlgoSirivision {
+		fmt.Printf("ASCII: %s\n", string(otp))
+	}
+	fmt.Printf("Hex:   %s\n", hex.EncodeToString(otp))
+}
+
+func cmdBoot(args []string) {
+	fs := flag.NewFlagSet("boot", flag.ExitOnError)
+	httpAddr := fs.String("http", "127.0.0.1:8080", "Host address to forward HTTP traffic into the emulated switch")
+	writeFlash := fs.String("write-flash", "", "Optional output file path to persist in-memory flash modifications on exit")
+	maxCycles := fs.Uint64("max-cycles", 0, "Optional maximum CPU cycles to execute (0 = run until interrupted)")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "Usage: rtl51 boot [options] <firmware.bin>")
+		os.Exit(1)
+	}
+
+	raw, info, err := firmware.LoadReadOnly(fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading firmware: %v\n", err)
+		os.Exit(1)
+	}
+
+	soc, err := rtl837x.NewSoC(raw, info, os.Stdout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error initializing SoC: %v\n", err)
+		os.Exit(1)
+	}
+
+	if err := bootEmulator(soc, *httpAddr, *writeFlash, *maxCycles); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}

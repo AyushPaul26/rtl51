@@ -1,0 +1,240 @@
+package rtl837x
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"sync"
+
+	"github.com/brennoo/rtl51/pkg/firmware"
+	"github.com/brennoo/rtl51/pkg/mcs51"
+)
+
+// Additional RTL837x DW8051 SFRs.
+const (
+	SFR_MAP_FLASH_XDATA byte = 0x97
+	SFR_XDATA_CFG_B9    byte = 0xB9
+	SFR_XDATA_CFG_BA    byte = 0xBA
+	SFR_BANK_RET        byte = 0xBB
+)
+
+// maxBankStackDepth bounds the SFR_BANK_RET LIFO stack so a push/pop mismatch can't grow it unbounded.
+const maxBankStackDepth = 64
+
+// SoC ties together the DW8051 CPU core, 32-bank Keil C51 code MMU, SPI Flash/OTP controller,
+// Switchcore ASIC/PHY registers, NIC DMA ring, and UART console.
+type SoC struct {
+	CPU        *mcs51.CPU
+	Info       firmware.ImageInfo
+	Flash      *FlashController
+	ASIC       *ASIC
+	NIC        *NIC
+	CommonCode [0x4000]byte
+
+	// stateMu is held for an entire StepBatch call (not re-entrant): code reachable from
+	// CPU.Step or NIC.OnTXFrame must never call back into a method that takes stateMu.
+	stateMu    sync.Mutex
+	uartMu     sync.Mutex
+	rxBuf      []byte
+	rxCooldown int
+	SerialOut  io.Writer
+	bankStack  []byte
+}
+
+// NewSoC initializes a complete RTL837x switch SoC from a raw firmware image slice.
+func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC, error) {
+	if info.Kind == firmware.ImageKindUpdate {
+		expanded, expandedInfo, err := firmware.ExpandUpdateToFull(rawImage)
+		if err != nil {
+			return nil, err
+		}
+		expandedInfo.Path = info.Path
+		rawImage = expanded
+		info = expandedInfo
+	}
+	s := &SoC{
+		Info:      info,
+		SerialOut: serialOut,
+	}
+
+	// Copy initial 16 KB Common Code from flash offset 0x0002..0x4001.
+	if len(rawImage) >= 2+len(s.CommonCode) {
+		copy(s.CommonCode[:], rawImage[2:2+len(s.CommonCode)])
+	}
+
+	flashCtrl, err := NewFlashController(rawImage, info, &s.CommonCode)
+	if err != nil {
+		return nil, err
+	}
+	s.Flash = flashCtrl
+
+	// Choose chip ID detected from the firmware image (0x83730000 or 0x83720000).
+	chipID := info.ExpectedChipID
+	s.ASIC = NewASIC(chipID)
+	s.NIC = NewNIC(s.ASIC)
+
+	s.ASIC.OnRegRead = s.NIC.HandleASICRead
+	s.ASIC.OnRegWrite = s.NIC.HandleASICWrite
+
+	s.CPU = mcs51.NewCPU(s.readCode)
+	s.ASIC.OnSoftReset = func() {
+		if len(s.Flash.Data) >= 2+len(s.CommonCode) {
+			copy(s.CommonCode[:], s.Flash.Data[2:2+len(s.CommonCode)])
+		}
+		s.bankStack = s.bankStack[:0]
+		s.CPU.Reset()
+		s.CPU.SetRawSFR(mcs51.SFR_SCON, 0x52) // Keep TI=1 on reset
+	}
+
+	// Hook SFR_BANK_RET (0xBB) as a hardware LIFO stack for nested Keil C51 banked calls
+	// (85 96 bb = MOV 0xBB, PSBANK pushes; 85 bb 96 = MOV PSBANK, 0xBB pops).
+	s.CPU.SetSFRHooks(SFR_BANK_RET, func(c *mcs51.CPU, addr byte) byte {
+		if n := len(s.bankStack); n > 0 {
+			v := s.bankStack[n-1]
+			s.bankStack = s.bankStack[:n-1]
+			c.SetRawSFR(SFR_BANK_RET, v)
+			return v
+		}
+		return c.RawSFR(SFR_BANK_RET)
+	}, func(c *mcs51.CPU, addr, val byte) {
+		if len(s.bankStack) < maxBankStackDepth {
+			s.bankStack = append(s.bankStack, val)
+		}
+		c.SetRawSFR(SFR_BANK_RET, val)
+	})
+
+	s.Flash.AttachSFRs(s.CPU)
+	s.ASIC.AttachSFRs(s.CPU)
+	s.NIC.AttachSFRs(s.CPU)
+	s.attachUARTSFRs()
+
+	return s, nil
+}
+
+func (s *SoC) readCode(pc uint16) byte {
+	if pc < 0x4000 {
+		return s.CommonCode[pc]
+	}
+	// 48 KB bank window (0x4000..0xFFFF) selected by PSBANK (SFR 0x96).
+	// PSBANK == 0 or 1 -> Bank 1 at Flash 0x004000
+	// PSBANK == B (B >= 1) -> Flash 0x004000 + (B-1)*0xC000 + (pc - 0x4000)
+	bank := max(int(s.CPU.RawSFR(mcs51.SFR_PSBANK)&0x3F), 1)
+	offset := 0x004000 + (bank-1)*0xC000 + int(pc-0x4000)
+	if offset >= 0 && offset < len(s.Flash.Data) {
+		return s.Flash.Data[offset]
+	}
+	return 0xFF
+}
+
+func (s *SoC) attachUARTSFRs() {
+	// Initialize TI=1 so polling putchar (JNB TI, $; CLR TI; MOV SBUF, R7) never deadlocks.
+	s.CPU.SetRawSFR(mcs51.SFR_SCON, 0x52)
+
+	s.CPU.SetSFRHooks(mcs51.SFR_SCON, func(c *mcs51.CPU, addr byte) byte {
+		return c.RawSFR(mcs51.SFR_SCON)
+	}, func(c *mcs51.CPU, addr, val byte) {
+		old := c.RawSFR(mcs51.SFR_SCON)
+		// If RI (bit 0) was cleared by CLR RI (c2 98), impose a realistic baud cooldown before latching the next RX byte
+		// so that echo putchar's XON/XOFF check (JNB RI, ...) does not consume the next input character.
+		if (old&0x01) != 0 && (val&0x01) == 0 {
+			s.uartMu.Lock()
+			s.rxCooldown = 2000
+			s.uartMu.Unlock()
+		}
+		c.SetRawSFR(mcs51.SFR_SCON, val|0x02)
+	})
+
+	s.CPU.SetSFRHooks(mcs51.SFR_SBUF, func(c *mcs51.CPU, addr byte) byte {
+		return c.RawSFR(mcs51.SFR_SBUF)
+	}, func(c *mcs51.CPU, addr, val byte) {
+		c.SetRawSFR(mcs51.SFR_SBUF, val)
+		// Immediately transmit character and re-assert TI (SCON.1 = 1)
+		if s.SerialOut != nil {
+			_, _ = s.SerialOut.Write([]byte{val})
+		}
+		c.SetRawSFR(mcs51.SFR_SCON, c.RawSFR(mcs51.SFR_SCON)|0x02)
+	})
+}
+
+// SendSerial queues input bytes for the 8051 UART receiver (SBUF / RI).
+func (s *SoC) SendSerial(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	s.uartMu.Lock()
+	s.rxBuf = append(s.rxBuf, data...)
+	s.uartMu.Unlock()
+}
+
+func (s *SoC) pumpUARTRX() {
+	if (s.CPU.RawSFR(mcs51.SFR_SCON) & 0x01) != 0 {
+		return // Previous byte still waiting in SBUF (RI == 1)
+	}
+	s.uartMu.Lock()
+	defer s.uartMu.Unlock()
+	if s.rxCooldown > 0 {
+		s.rxCooldown--
+		return
+	}
+	if len(s.rxBuf) > 0 {
+		b := s.rxBuf[0]
+		s.rxBuf = s.rxBuf[1:]
+		s.CPU.SetRawSFR(mcs51.SFR_SBUF, b)
+		s.CPU.SetRawSFR(mcs51.SFR_SCON, s.CPU.RawSFR(mcs51.SFR_SCON)|0x01)
+	}
+}
+
+// StepBatch executes up to n instructions and increments the hardware 1-second counter periodically.
+func (s *SoC) StepBatch(n int) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for range n {
+		s.pumpUARTRX()
+		s.CPU.Step()
+		// Every ~2,000,000 cycles, increment the Switchcore 1 Hz second counter (0x06F4)
+		if (s.CPU.Cycles & 0x1FFFFF) == 0 {
+			s.ASIC.Regs[RegSecCounter]++
+		}
+	}
+}
+
+// ReadConfigIP safely inspects the live 8051 XDATA configCache (or SPI flash user config prior to boot)
+// while synchronized with StepBatch so callers never race on XDATA or Flash.Data.
+func (s *SoC) ReadConfigIP() (ip [4]byte, dhcpPending bool, ok bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+
+	magic := []byte{0x23, 0x79, 0x23, 0x79}
+	foundInXDATA := false
+	for rem := s.CPU.XDATA[:]; len(rem) >= 9; {
+		idx := bytes.Index(rem, magic)
+		if idx < 0 || idx+9 > len(rem) {
+			break
+		}
+		foundInXDATA = true
+		ipBytes := [4]byte{rem[idx+5], rem[idx+6], rem[idx+7], rem[idx+8]}
+		if ipBytes == [4]byte{0, 0, 0, 0} {
+			dhcpPending = true
+		} else if ipBytes[0] != 0 && ipBytes[0] != 0xFF && ipBytes[3] != 0 && ipBytes[3] != 0xFF {
+			return ipBytes, false, true
+		}
+		rem = rem[idx+len(magic):]
+	}
+	if foundInXDATA {
+		return [4]byte{}, dhcpPending, false
+	}
+
+	if len(s.Flash.Data) >= firmware.ConfigUserIPOffset+4 &&
+		binary.BigEndian.Uint32(s.Flash.Data[firmware.ConfigUserOffset:firmware.ConfigUserOffset+4]) == 0x23792379 {
+		ipBytes := [4]byte{
+			s.Flash.Data[firmware.ConfigUserIPOffset],
+			s.Flash.Data[firmware.ConfigUserIPOffset+1],
+			s.Flash.Data[firmware.ConfigUserIPOffset+2],
+			s.Flash.Data[firmware.ConfigUserIPOffset+3],
+		}
+		if ipBytes[0] != 0 && ipBytes[0] != 0xFF && ipBytes[3] != 0 && ipBytes[3] != 0xFF {
+			return ipBytes, false, true
+		}
+	}
+	return [4]byte{}, false, false
+}
