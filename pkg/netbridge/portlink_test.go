@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennoo/rtl51/internal/testfw"
 	"github.com/brennoo/rtl51/pkg/firmware"
 	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
@@ -261,7 +262,7 @@ func TestTwoSwitchesTunnelARPAndHTTP(t *testing.T) {
 		t.Fatalf("Host A received unexpected ARP reply: %X", arpReply[:14])
 	}
 
-	if testing.Short() {
+	if testing.Short() || !testfw.Available("../../firmwares/SWTG118AS-v2.0.bin") {
 		return
 	}
 

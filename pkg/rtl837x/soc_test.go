@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/brennoo/rtl51/internal/testfw"
 	"github.com/brennoo/rtl51/pkg/firmware"
 )
 
@@ -26,6 +27,7 @@ func bootUntil(t *testing.T, soc *SoC, log *bytes.Buffer, want string, max, n in
 // newFirmwareSoC loads path and returns a SoC logging serial output to the returned buffer.
 func newFirmwareSoC(t *testing.T, path string) (*SoC, *bytes.Buffer) {
 	t.Helper()
+	testfw.Require(t, path)
 	raw, info, err := firmware.LoadReadOnly(path)
 	if err != nil {
 		t.Fatalf("LoadReadOnly failed: %v", err)
@@ -64,6 +66,18 @@ func TestBootSWTG118ASV2(t *testing.T) {
 			postLogin:  "RTL8371B:",
 		},
 		{
+			relPath:    "SWTG024AS-v2-RTL8372N.bin",
+			wantPrompt: "RTL8371B start",
+			loginPass:  "?\r",
+			postLogin:  "RTL8371B:",
+		},
+		{
+			relPath:    "SWTG124AS-v1.9.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Switch321\r",
+			postLogin:  "Login OK.",
+		},
+		{
 			relPath:    "SWTG118AS-v2.0.bin",
 			wantPrompt: uBootPrompt,
 			loginPass:  "Switch321\r",
@@ -85,11 +99,41 @@ func TestBootSWTG118ASV2(t *testing.T) {
 			wantVLAN1:  0x0207FFFF,
 		},
 		{
+			relPath:    "HRRF_V1.9.1_ZX-SWTGW218AS_0425.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Switch321\r",
+			postLogin:  "Login OK.",
+		},
+		{
+			relPath:    "C6_RF_V1.9.1_ZX-SWTG124AS_0318.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Switch321\r",
+			postLogin:  "Login OK.",
+		},
+		{
+			relPath:    "RF_V1.9_HR-SWTGW124AS_0104.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Switch321\r",
+			postLogin:  "Login OK.",
+		},
+		{
 			relPath:    "HRRF_V200.2.5_ZX310S-4T2XH_0422.bin",
 			wantPrompt: uBootPrompt,
 			loginPass:  "Lx+2035&asp\r",
 			postLogin:  "Login OK.",
 			wantVLAN1:  0x0207E3F8,
+		},
+		{
+			relPath:    "HRRF_V200.1.31_ZX310S-4T2XT_0202_en.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Lx+2035&asp\r",
+			postLogin:  "Login OK.",
+		},
+		{
+			relPath:    "Hasivo-PoE-e59d1282.bin",
+			wantPrompt: uBootPrompt,
+			loginPass:  "Hs2021cfgmg\r",
+			postLogin:  "Login OK.",
 		},
 	}
 
@@ -126,6 +170,7 @@ func TestBootStandaloneUpdateImage(t *testing.T) {
 	}
 	// Extract a standalone Web Update .bin image (ImageKindUpdate, magic 0x12345678) from SWTG118AS-v2.0.bin
 	// and verify that NewSoC unpacks and boots it directly without needing a separate Loader image.
+	testfw.Require(t, "../../firmwares/SWTG118AS-v2.0.bin")
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/SWTG118AS-v2.0.bin")
 	if err != nil {
 		t.Fatalf("LoadReadOnly failed: %v", err)
@@ -174,7 +219,7 @@ func TestInspectHasivoPSE(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	soc, serialLog := newFirmwareSoC(t, "../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
+	soc, serialLog := newFirmwareSoC(t, "../../firmwares/Hasivo-PoE-e59d1282.bin")
 	bootUntil(t, soc, serialLog, uBootPrompt, 1500, 50_000)
 	out := serialLog.String()
 	for _, want := range []string{
@@ -192,5 +237,5 @@ func TestInspectHasivoPSE(t *testing.T) {
 	for range 50 {
 		soc.StepBatch(50_000)
 	}
-	checkVLAN1(t, soc, 0x0207E3F8)
+	checkVLAN1(t, soc, 0x0207FFFF)
 }

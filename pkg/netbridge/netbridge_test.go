@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennoo/rtl51/internal/testfw"
 	"github.com/brennoo/rtl51/pkg/firmware"
 	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
@@ -112,12 +113,12 @@ func TestHasivoPoEWebUI(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	soc, _, bridge := bootBridge(t, "../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
+	soc, _, bridge := bootBridge(t, "../../firmwares/Hasivo-PoE-e59d1282.bin")
 	runCPUs(t, soc)
 	w := newWebClient(t, bridge, soc.Info.IP.String())
 	for _, tc := range []struct{ endpoint, want string }{
 		{"/pse_system.cgi", "pse_sys_pwr"},
-		{"/pse_port.cgi", "53.20"},
+		{"/pse_port.cgi", "PoE Port Status"},
 	} {
 		if body := w.get(tc.endpoint); !strings.Contains(body, tc.want) {
 			t.Fatalf("unexpected %s response (want %q):\n%s", tc.endpoint, tc.want, body)
@@ -201,6 +202,7 @@ func TestTwoSwitchesDualWebUISameImage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
+	testfw.Require(t, swtg118)
 	rawA, infoA, err := firmware.LoadReadOnly(swtg118)
 	if err != nil {
 		t.Fatalf("LoadReadOnly: %v", err)
@@ -262,6 +264,7 @@ func TestOverrideMACOnUpdateImage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
+	testfw.Require(t, "../../firmwares/HRRF_V200.2.5_ZX310S-4T2XH_0422.bin")
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/HRRF_V200.2.5_ZX310S-4T2XH_0422.bin")
 	if err != nil {
 		t.Fatalf("LoadReadOnly: %v", err)

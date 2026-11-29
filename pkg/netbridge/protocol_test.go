@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/brennoo/rtl51/internal/testfw"
 	"github.com/brennoo/rtl51/pkg/firmware"
 	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
@@ -46,6 +47,7 @@ func (b *syncBuffer) String() string {
 // bootFirmware boots path until its login prompt and returns the SoC and serial log.
 func bootFirmware(t *testing.T, path string) (*rtl837x.SoC, *syncBuffer) {
 	t.Helper()
+	testfw.Require(t, path)
 	raw, info, err := firmware.LoadReadOnly(path)
 	if err != nil {
 		t.Fatalf("LoadReadOnly: %v", err)
@@ -372,6 +374,7 @@ func TestFirmwareLACPAggregates(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
+	testfw.Require(t, swtg118)
 	rawA, infoA, err := firmware.LoadReadOnly(swtg118)
 	if err != nil {
 		t.Fatal(err)

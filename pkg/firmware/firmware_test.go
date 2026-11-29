@@ -6,6 +6,8 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+
+	"github.com/brennoo/rtl51/internal/testfw"
 )
 
 func TestGenerateOTPVectors(t *testing.T) {
@@ -121,13 +123,23 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantIP:       "192.168.2.1",
 		},
 		{
-			relPath:      "S600WP-4GT-2SX-SEV1.9.bin",
+			relPath:     "SWTG024AS-v2-RTL8372N.bin",
+			wantSize:    0x80000,
+			wantActive:  0x80000,
+			wantKind:    ImageKindFullUnmanaged,
+			wantOTPAlgo: OTPAlgoNone,
+			wantChipID:  0x83720000,
+			wantBaud:    9600,
+			wantIP:      "192.168.2.1",
+		},
+		{
+			relPath:      "Hasivo-PoE-e59d1282.bin",
 			wantSize:     0x0E18B4,
 			wantActive:   0x0E18B4,
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV1,
-			wantChipID:   0x83720000,
+			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantPassword: "Hs2021cfgmg",
 			wantIP:       "192.168.2.1",
@@ -137,6 +149,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.relPath, func(t *testing.T) {
 			fullPath := filepath.Join(dumpsRoot, tc.relPath)
+			testfw.Require(t, fullPath)
 			_, info, err := LoadReadOnly(fullPath)
 			if err != nil {
 				t.Fatalf("LoadReadOnly(%q) error: %v", fullPath, err)
@@ -173,7 +186,9 @@ func TestInspectAllFirmwares(t *testing.T) {
 }
 
 func TestPatchMAC(t *testing.T) {
-	raw, info, err := LoadReadOnly(filepath.Join("..", "..", "firmwares", "SWTG118AS-v2.0.bin"))
+	path := filepath.Join("..", "..", "firmwares", "SWTG118AS-v2.0.bin")
+	testfw.Require(t, path)
+	raw, info, err := LoadReadOnly(path)
 	if err != nil {
 		t.Fatalf("LoadReadOnly: %v", err)
 	}

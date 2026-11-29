@@ -1,0 +1,15 @@
+# URL,name,sha256
+# Some downloads are zip archives: the image is then the member called <name>.
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG118AS-v1.0/SWTG118AS-v1.bin,SWTG118AS-v1.0-unmanaged.bin,6506847ec3ba117653047c6294088d8c6d77e3363c394728dd3ab8bb054de01a
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG118AS-v2.0/SWTG118AS-v2.bin,SWTG118AS-v2.0.bin,811e0d428dc22ab40986fba7bb1825b27efd0db8765ecdfc5e64ea313789438f
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG115AS-v2.0/SWTG115AS-v2.bin,SWTG115AS-v2.0.bin,abed67d6907f3d4c8d6e79349f630b0becf91caf1ea3375c9669a136797a1857
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG018AS-A-v2.0.1/chipset%20W25Q16JV%20-%20Horaco%20SWTGW218AS%20-%20SWTG018AS-A-V2.0.1%20board.bin,SWTG018AS-A-v2.0.1.bin,165e868dfd0f233396e8cc65ab5100c96b52f47d740fc1a9b1ec2f1f8f8798c9
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG124AS-SW_V1.9-PCB_V2.0/ZX-SWTG124AS-v1.9-fulldump-working.bin,SWTG124AS-v1.9.bin,5cbb3476dffdfc7e3c16a6ee36a14d4fa2fabc01c3e8e171c2d43cf2d42463ea
+https://raw.githubusercontent.com/up-n-atom/SWTG118AS/cf0238eec6626efefdae82e56b8e52f35559c091/dumps/SWTG024AS-v2-RTL8372N/SWTG024AS-v2-RTL8372N-dump.bin,SWTG024AS-v2-RTL8372N.bin,611b91ebb62f4252278367d23ff6771f8673004b59af30037c389ae091c02dd9
+https://www.sirivision.com/wp-content/uploads/2024/07/S25G2109F-240710EN-U.zip,S25G2109F-240710EN-U.bin,ae539a8f86913f5143f8ec3339178ae5845a03c60c9c5883ff99e2733180d59f
+https://img.staticdj.com/98c177bca8db40fb5ac9c1a91fa7e518.zip,HRRF_V200.2.5_ZX310S-4T2XH_0422.bin,8078ab9c87413e8f8e28feddf6aad709259a87788b8a8b96969003c8aeeb4ecc
+https://cdn.shoplazza.com/8b589a2df28a47bb7c255e3c6a56764b.zip,HRRF_V1.9.1_ZX-SWTGW218AS_0425.bin,75f2bae5d10f15ee0b538aff3eac3bc15cbda57101d12641d1bd047a618a0a1b
+https://cdn.shoplazza.com/8efdbb869825ef78e5a373cf252f1e7c.zip,C6_RF_V1.9.1_ZX-SWTG124AS_0318.bin,f581617c35768285aca21a83064a757fc4fbcb16be7ea38f440f913a70552ad1
+https://drive.google.com/uc?export=download&id=1yzEZnRH4A5bM-fUlQ54IB1fmcbxu82xP,RF_V1.9_HR-SWTGW124AS_0104.bin,9c227bce35f4263a233e63eff2320f006dae1310e831ae61f621de8b649174a1
+https://img.staticdj.com/885c6bb30a2701bcebd03087303e6129.zip,HRRF_V200.1.31_ZX310S-4T2XT_0202_en.bin,6357b79e1361571a559bce4f1de37f3a7d76878a8e1a03df72a70cb59097672f
+https://cnres.appracle.com/e59d1282882446319ec28267cf94b4da.bin,Hasivo-PoE-e59d1282.bin,f8ccfb917579d1ce6f541b557acc5c8b1eb40f8c202d7a0233309a0e787bee00

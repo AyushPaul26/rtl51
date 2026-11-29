@@ -40,7 +40,7 @@ var (
 func DefaultBoard(info firmware.ImageInfo) BoardProfile {
 	if info.Header != nil {
 		switch info.Header.PayloadSum {
-		case 0x0462A581: // Hasivo S600WP-4GT-2SX-SE v1.9
+		case 0x0477CC16: // Hasivo PoE
 			return Board4GT2SFP
 		case 0x04889A82: // Horaco ZX310S-4T2XH v200.2.5
 			return Board4GT2XGT

@@ -30,6 +30,7 @@ Grab a prebuilt binary from [Releases](https://github.com/brennoo/rtl51/releases
 ```bash
 git clone https://github.com/brennoo/rtl51.git && cd rtl51
 go build ./cmd/rtl51
+# you need a firmware image: see firmwares/firmwares.txt
 ./rtl51 boot ./firmwares/SWTG118AS-v2.0.bin
 ```
 
@@ -85,11 +86,12 @@ Use `-mac <addr>` to assign distinct hardware MACs when booting multiple copies 
 
 ## Reference Firmwares
 
-Seven unmodified vendor images (512 KB unmanaged, 2 MB/4 MB full SPI dumps, and standalone web-upgrade `.bin` files are included in [`./firmwares`](firmwares) for quick boot and end-to-end testing — see [`firmwares/README.md`](firmwares/README.md) for the full list and provenance notice.
+The repo doesn't carry vendor firmware. [`firmwares/firmwares.txt`](firmwares/firmwares.txt) lists where the images I test against can be found, as `URL,name,sha256`, and [`firmwares/README.md`](firmwares/README.md) says what each one is. Any compatible image you already have works too.
 
 ## Testing
 
 ```bash
+# drop reference images into firmwares/ first; tests that need a missing image skip
 go test ./...
 go test -race -short ./...
 ```
@@ -99,5 +101,5 @@ The test suite boots the reference firmware images end-to-end and verifies Web U
 ## License & Credits
 
 - **`rtl51` source code** is released under the [MIT License](LICENSE).
-- **Firmware binaries** in [`./firmwares`](firmwares/README.md) are unmodified third-party vendor dumps and web-upgrade images downloaded from the internet. They are **not** my work and are **not** covered by the MIT license — all rights belong to their respective copyright holders, and they are kept solely for emulation testing and research.
+- **Firmware binaries** aren't in this repo and aren't mine or MIT-licensed; they belong to their vendors.
 - **Credits**: Builds on foundational RTL837x firmware, register, flash layout, and OTP (`encuid` / `encuid2`) reverse-engineering work from [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS), [JiaY-shi/rtl83xx](https://github.com/JiaY-shi/rtl83xx), and the ServeTheHome community, as well as board port profiles from `logicog/RTLPlayground` (MIT).
