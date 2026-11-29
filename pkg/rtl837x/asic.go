@@ -108,8 +108,12 @@ func NewASIC(chipID uint32) *ASIC {
 	a.Regs[RegModelNameInfo] = chipID
 	// RTL8373_CHIP_INFO_ADDR (0x000C): RL_VID (bits 31:28) = 2 (Rev C), RL_ID = 0x6818
 	a.Regs[RegChipInfo] = 0x20006818
-	// RTL8373_BOND_INFO_ADDR (0x7F60): chip_mode = 0x3
-	a.Regs[RegBondInfo] = 0x00000003
+	// RTL8373_BOND_INFO_ADDR (0x7F60): chip_mode = 0x2 for RTL8372/8372N, 0x3 for RTL8373/8373N.
+	if chipID>>16 == 0x8372 {
+		a.Regs[RegBondInfo] = 0x00000002
+	} else {
+		a.Regs[RegBondInfo] = 0x00000003
+	}
 	// GPIO Inputs: all high (reset button not pressed, SFP MOD_DEF0 high = no module or ready)
 	a.Regs[RegGPIOIn0] = 0xFFFFFFFF
 	a.Regs[RegGPIOIn1] = 0xFFFFFFFF

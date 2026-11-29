@@ -108,6 +108,9 @@ func TestBootSWTG118ASV2(t *testing.T) {
 			if strings.Contains(serialLog.String(), "Error in getting pvid") {
 				t.Fatalf("background loop printed pvid error:\n%s", serialLog.String())
 			}
+			if strings.Contains(serialLog.String(), "Error CHIP_MODE") {
+				t.Fatalf("boot printed CHIP_MODE error:\n%s", serialLog.String())
+			}
 			if tc.wantVLAN1 != 0 {
 				checkVLAN1(t, soc, tc.wantVLAN1)
 			}

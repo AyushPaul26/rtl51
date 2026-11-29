@@ -303,6 +303,14 @@ func detectExpectedChipID(data []byte) uint32 {
 			return 0x83720000
 		}
 	}
+	// RTL8372 / RTL8372N builds initialize the valid front-port mask to 0x01F8 (chip ports 3..8):
+	// MOV A,#0x01; MOVX @DPTR,A; INC DPTR; MOV A,#0xF8; MOVX @DPTR,A; CLR A; MOV R7,#0xF8; MOV R6,#0x01; MOV R5,A; MOV R4,A
+	if bytes.Contains(data, []byte{0x74, 0x01, 0xf0, 0xa3, 0x74, 0xf8, 0xf0, 0xe4, 0x7f, 0xf8, 0x7e, 0x01, 0xfd, 0xfc}) {
+		return 0x83720000
+	}
+	if bytes.Contains(data, []byte("init_8372N_QC")) {
+		return 0x83720000
+	}
 	return 0x83730000
 }
 

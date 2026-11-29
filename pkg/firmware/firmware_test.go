@@ -46,6 +46,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 		wantKind     ImageKind
 		wantChecksum bool
 		wantOTPAlgo  OTPAlgo
+		wantChipID   uint32
 		wantBaud     int
 		wantPassword string
 		wantIP       string
@@ -56,6 +57,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantActive:  0x80000,
 			wantKind:    ImageKindFullUnmanaged,
 			wantOTPAlgo: OTPAlgoNone,
+			wantChipID:  0x83730000,
 			wantBaud:    9600,
 			wantIP:      "192.168.2.1",
 		},
@@ -66,6 +68,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindFullManaged,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV1,
+			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantPassword: "Switch321",
 			wantIP:       "10.10.1.34",
@@ -77,6 +80,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindFullManaged,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV1,
+			wantChipID:   0x83720000,
 			wantBaud:     57600,
 			wantPassword: "Switch321",
 			wantIP:       "192.168.2.1",
@@ -88,6 +92,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindFullManaged,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV2_1,
+			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantPassword: "Lx+2035&asp",
 			wantIP:       "192.168.2.1",
@@ -99,6 +104,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV2_1,
+			wantChipID:   0x83720000,
 			wantBaud:     57600,
 			wantPassword: "Lx+2035&asp",
 			wantIP:       "192.168.2.1",
@@ -110,6 +116,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoSirivision,
+			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantIP:       "192.168.2.1",
 		},
@@ -120,6 +127,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
 			wantOTPAlgo:  OTPAlgoV1,
+			wantChipID:   0x83720000,
 			wantBaud:     57600,
 			wantPassword: "Hs2021cfgmg",
 			wantIP:       "192.168.2.1",
@@ -147,6 +155,9 @@ func TestInspectAllFirmwares(t *testing.T) {
 			}
 			if info.OTPAlgo != tc.wantOTPAlgo {
 				t.Errorf("OTPAlgo = %v, want %v", info.OTPAlgo, tc.wantOTPAlgo)
+			}
+			if info.ExpectedChipID != tc.wantChipID {
+				t.Errorf("ExpectedChipID = 0x%08X, want 0x%08X", info.ExpectedChipID, tc.wantChipID)
 			}
 			if info.SerialBaud != tc.wantBaud {
 				t.Errorf("SerialBaud = %d, want %d", info.SerialBaud, tc.wantBaud)
