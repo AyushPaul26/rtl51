@@ -1,8 +1,13 @@
 package rtl837x
 
 import (
+	"bytes"
+	"encoding/binary"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/brennoo/rtl51/pkg/firmware"
 )
 
 func newAttachSoC(t *testing.T) *SoC {
@@ -78,7 +83,7 @@ func TestAttachIngressLearnsAndEgresses(t *testing.T) {
 		t.Fatalf("no frame delivered to the attachment")
 	}
 
-	for range maxPortQueueDepth + 5 {
+	for range MaxPortQueueDepth + 5 {
 		s.IngressFrame(4, eth(bcast, src, -1, 0x0806))
 	}
 	if s.ingressDrops[4] != 5 {
@@ -89,7 +94,7 @@ func TestAttachIngressLearnsAndEgresses(t *testing.T) {
 		s.IngressFrame(2, eth(src, other, -1, 0x0800))
 	}
 	s.StepBatch(1)
-	for range maxPortQueueDepth {
+	for range MaxPortQueueDepth {
 		s.IngressFrame(2, eth(src, other, -1, 0x0800))
 	}
 	s.StepBatch(1)
@@ -113,4 +118,123 @@ func TestAttachIngressConcurrentWithStepBatch(t *testing.T) {
 		s.StepBatch(1000)
 	}
 	<-done
+}
+
+func TestBoardProfilesAndParsePortMap(t *testing.T) {
+	if got := DefaultBoard(firmware.ImageInfo{ExpectedChipID: chip8373}); !slices.Equal(got.FrontToChip, Board8GT1SFP.FrontToChip) {
+		t.Fatalf("RTL8373 default = %v, want %v", got.FrontToChip, Board8GT1SFP.FrontToChip)
+	}
+	if got := DefaultBoard(firmware.ImageInfo{ExpectedChipID: chip8372}); !slices.Equal(got.FrontToChip, Board4GT2SFP.FrontToChip) {
+		t.Fatalf("RTL8372 default = %v, want %v", got.FrontToChip, Board4GT2SFP.FrontToChip)
+	}
+	if got := DefaultBoard(firmware.ImageInfo{Header: &firmware.RuntimeHeader{PayloadSum: 0x04889A82}}); !slices.Equal(got.FrontToChip, Board4GT2XGT.FrontToChip) {
+		t.Fatalf("HRRF board = %v, want %v", got.FrontToChip, Board4GT2XGT.FrontToChip)
+	}
+
+	b, err := ParsePortMap("4,5,6,7,8,3", chip8372)
+	if err != nil || !slices.Equal(b.FrontToChip, []uint8{4, 5, 6, 7, 8, 3}) {
+		t.Fatalf("ParsePortMap valid = %+v, %v", b, err)
+	}
+	if chip, ok := b.ChipPort(1); !ok || chip != 4 {
+		t.Fatalf("ChipPort(1) = %d, %v, want 4, true", chip, ok)
+	}
+	if front, ok := b.FrontPort(3); !ok || front != 6 {
+		t.Fatalf("FrontPort(3) = %d, %v, want 6, true", front, ok)
+	}
+
+	for _, bad := range []string{"", "0,4,5", "4,4", "9", "abc"} {
+		if _, err := ParsePortMap(bad, chip8372); err == nil {
+			t.Fatalf("ParsePortMap(%q) succeeded on RTL8372", bad)
+		}
+	}
+}
+
+func TestCPUMACTracksARPAndIPv4Only(t *testing.T) {
+	s := newAttachSoC(t)
+	s.handleNICTXFrame(eth(rma(0x02), macA, -1, 0x8809, 0x01), CPUTag{Flags: 0x0020, PortMask: 1 << 2}, true)
+	if mac, ok := s.CPUMAC(); ok {
+		t.Fatalf("CPUMAC() learned %X from a slow-protocol frame", mac)
+	}
+	s.handleNICTXFrame(eth(bcast, macSw, -1, 0x0806), CPUTag{}, false)
+	s.handleNICTXFrame(eth(rma(0x02), macA, -1, 0x8809, 0x01), CPUTag{Flags: 0x0020, PortMask: 1 << 2}, true)
+	if mac, ok := s.CPUMAC(); !ok || mac != macSw {
+		t.Fatalf("CPUMAC() = %X, %v, want %X", mac, ok, macSw)
+	}
+}
+
+func TestPcapSinkRecordsPortsAndCPUTag(t *testing.T) {
+	s := newAttachSoC(t)
+	var buf bytes.Buffer
+	sink, err := NewPcapSink(&buf, nil, s.Board)
+	if err != nil {
+		t.Fatalf("NewPcapSink: %v", err)
+	}
+	s.SetPcap(sink)
+	s.Attach(2)
+
+	s.IngressFrame(4, eth(bcast, macA, -1, 0x0806))
+	s.StepBatch(10)
+	s.handleNICTXFrame(eth(rma(0x02), macSw, -1, 0x8809, 0x01), CPUTag{Flags: 0x0020, PortMask: 1 << 2}, true)
+	if err := sink.Close(); err != nil {
+		t.Fatalf("sink.Close: %v", err)
+	}
+	sink.Record(4, PcapInbound, eth(bcast, macA, -1, 0x0806)) // no-op after Close
+
+	raw := buf.Bytes()
+	if len(raw) < 28 || binary.LittleEndian.Uint32(raw[0:4]) != 0x0A0D0D0A {
+		t.Fatalf("missing pcapng SHB")
+	}
+	type epb struct {
+		pkt []byte
+		dir PcapDirection
+	}
+	var idbs int
+	epbByIf := make(map[uint32][]epb)
+	for off := 0; off+8 <= len(raw); {
+		btype := binary.LittleEndian.Uint32(raw[off : off+4])
+		blen := int(binary.LittleEndian.Uint32(raw[off+4 : off+8]))
+		if blen < 12 || off+blen > len(raw) || binary.LittleEndian.Uint32(raw[off+blen-4:off+blen]) != uint32(blen) {
+			t.Fatalf("invalid block len %d at %d", blen, off)
+		}
+		switch btype {
+		case 0x00000001:
+			idbs++
+		case 0x00000006:
+			ifID := binary.LittleEndian.Uint32(raw[off+8 : off+12])
+			capLen := int(binary.LittleEndian.Uint32(raw[off+20 : off+24]))
+			opt := off + 28 + (capLen+3)&^3
+			if binary.LittleEndian.Uint16(raw[opt:]) != 2 || binary.LittleEndian.Uint16(raw[opt+2:]) != 4 {
+				t.Fatalf("EPB at %d missing epb_flags option", off)
+			}
+			dir := PcapDirection(binary.LittleEndian.Uint32(raw[opt+4:]))
+			epbByIf[ifID] = append(epbByIf[ifID], epb{bytes.Clone(raw[off+28 : off+28+capLen]), dir})
+		}
+		off += blen
+	}
+	if idbs != numChipPorts {
+		t.Fatalf("IDB count = %d, want %d", idbs, numChipPorts)
+	}
+	if len(epbByIf[4]) != 1 || epbByIf[4][0].dir != PcapInbound {
+		t.Fatalf("port 4 EPBs = %+v, want one inbound", epbByIf[4])
+	}
+	if len(epbByIf[3]) != 0 { // flooded but unattached: never left the switch
+		t.Fatalf("unattached port 3 has %d EPBs", len(epbByIf[3]))
+	}
+	if len(epbByIf[2]) != 2 { // broadcast flood from port 4 + ALLOW=0 CPU TX to port 2
+		t.Fatalf("port 2 EPBs = %d, want 2", len(epbByIf[2]))
+	}
+	for _, e := range epbByIf[2] {
+		if e.dir != PcapOutbound {
+			t.Fatalf("port 2 EPB direction = %d, want outbound", e.dir)
+		}
+	}
+	cpu := epbByIf[CPUPort]
+	if len(cpu) != 2 || cpu[0].dir != PcapOutbound || cpu[1].dir != PcapInbound { // flood to CPU, then CPU TX
+		t.Fatalf("CPU port EPBs = %+v, want outbound then inbound", cpu)
+	}
+	for i, e := range cpu {
+		if binary.BigEndian.Uint16(e.pkt[12:14]) != RTLTagEtherType {
+			t.Fatalf("CPU EPB %d missing 0x8899 tag: %X", i, e.pkt[:20])
+		}
+	}
 }

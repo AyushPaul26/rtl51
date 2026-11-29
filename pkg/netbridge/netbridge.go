@@ -29,21 +29,22 @@ import (
 )
 
 const (
-	nicID          tcpip.NICID = 1
-	hostMAC                    = "\x02\x00\x5e\x10\x00\xfe"
-	managementPort             = 4 // chip port 4 is an untagged VLAN 1 member on every board
+	nicID                  tcpip.NICID = 1
+	hostMAC                            = "\x02\x00\x5e\x10\x00\xfe"
+	fallbackManagementPort uint8       = 4 // used only if the board has no front port 1
 )
 
 // Bridge connects a gVisor user-space TCP/IP stack (ARP + IPv4 + ICMP + TCP)
-// to the emulated RTL837x switch as a host on managementPort, via the forwarding engine.
+// to the emulated RTL837x switch as a host on a front port, via the forwarding engine.
 type Bridge struct {
-	soc    *rtl837x.SoC
-	attach *rtl837x.Attachment
-	stack  *stack.Stack
-	chanEP *channel.Endpoint
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	soc      *rtl837x.SoC
+	mgmtPort uint8
+	attach   *rtl837x.Attachment
+	stack    *stack.Stack
+	chanEP   *channel.Endpoint
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 
 	mu            sync.RWMutex
 	proxyMu       sync.Mutex
@@ -52,8 +53,17 @@ type Bridge struct {
 	configuredSub map[[3]byte]bool
 }
 
-// NewBridge creates a gVisor L2/L3/L4 network bridge attached to managementPort on soc's forwarding engine.
+// NewBridge creates a gVisor L2/L3/L4 network bridge attached to front port 1 of soc's detected board.
 func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
+	port, ok := soc.Board.ChipPort(1)
+	if !ok {
+		port = fallbackManagementPort
+	}
+	return NewBridgeOnPort(soc, port)
+}
+
+// NewBridgeOnPort creates a gVisor L2/L3/L4 network bridge attached to chipPort on soc's forwarding engine.
+func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
@@ -83,7 +93,8 @@ func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 
 	b := &Bridge{
 		soc:           soc,
-		attach:        soc.Attach(managementPort),
+		mgmtPort:      chipPort,
+		attach:        soc.Attach(chipPort),
 		stack:         s,
 		chanEP:        chanEP,
 		switchIP:      initialIP,
@@ -136,11 +147,26 @@ func (b *Bridge) ensureSubnet(prefix [3]byte) {
 	_ = b.stack.AddProtocolAddress(nicID, protoAddr, stack.AddressProperties{})
 }
 
+// ChipPort returns the physical switchcore port the gVisor host is attached to.
+func (b *Bridge) ChipPort() uint8 { return b.mgmtPort }
+
 func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 	if len(ethFrame) < 14 {
 		return
 	}
 	frame := bytes.Clone(ethFrame)
+	// gVisor is a single untagged host, so every VLAN the management port carries merges onto it.
+	if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == 0x8100 {
+		frame = append(frame[:12], frame[16:]...)
+	}
+	// The ARP proxy, IP learning, DHCP server and IP rewrite serve only the switch's own CPU.
+	cpuMAC, ok := b.soc.CPUMAC()
+	if !ok || !bytes.Equal(frame[6:12], cpuMAC[:]) {
+		if b.acceptFromHost(frame) {
+			b.injectInbound(frame)
+		}
+		return
+	}
 	etherType := binary.BigEndian.Uint16(frame[12:14])
 	switch etherType {
 	case 0x0806: // ARP: learn switch's sender IPv4 address at offset 14+14 = 28..32
@@ -170,7 +196,7 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 				copy(reply[28:32], targetIP[:])
 				copy(reply[32:38], senderMAC)
 				copy(reply[38:42], ip4[:])
-				b.soc.IngressFrame(managementPort, reply)
+				b.soc.IngressFrame(b.mgmtPort, reply)
 			}
 		}
 	case 0x0800: // IPv4: learn switch's source IPv4 address at offset 14+12 = 26..30
@@ -181,7 +207,7 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 				b.learnSwitchIP(ip4)
 			}
 			if reply := b.handleSwitchDHCP(frame); len(reply) > 0 {
-				b.soc.IngressFrame(managementPort, reply)
+				b.soc.IngressFrame(b.mgmtPort, reply)
 				return
 			}
 			// If the switch changed its IP mid-connection (e.g. inside POST /ip.cgi),
@@ -198,7 +224,44 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 			}
 		}
 	}
+	b.injectInbound(frame)
+}
 
+// acceptFromHost reports whether a frame from a host other than the switch CPU is addressed to gVisor.
+// The NIC is promiscuous, so without this gVisor would answer ARP and IPv4 for any address.
+func (b *Bridge) acceptFromHost(frame []byte) bool {
+	var dst [4]byte
+	switch binary.BigEndian.Uint16(frame[12:14]) {
+	case 0x0806:
+		if len(frame) < 42 {
+			return false
+		}
+		if binary.BigEndian.Uint16(frame[20:22]) != 1 {
+			return true
+		}
+		if dst = [4]byte(frame[38:42]); dst[3] != 254 {
+			return false
+		}
+	case 0x0800:
+		if len(frame) < 34 {
+			return false
+		}
+		dst = [4]byte(frame[30:34])
+		if dst == [4]byte{255, 255, 255, 255} {
+			return true
+		}
+		if dst[3] != 254 && dst[3] != 255 {
+			return false
+		}
+	default:
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.configuredSub[[3]byte(dst[:3])]
+}
+
+func (b *Bridge) injectInbound(frame []byte) {
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 		Payload: buffer.MakeWithData(frame),
 	})
@@ -440,13 +503,12 @@ func (b *Bridge) txLoop(ctx context.Context) {
 		view.Release()
 		pkt.DecRef()
 		if len(raw) >= 14 {
-			// Enter through the forwarding engine on managementPort, like any other host's frame.
-			b.soc.IngressFrame(managementPort, raw)
+			b.soc.IngressFrame(b.mgmtPort, raw)
 		}
 	}
 }
 
-// rxLoop delivers frames the engine sends out managementPort into gVisor's receive path.
+// rxLoop delivers frames the engine sends out the management port into gVisor's receive path.
 func (b *Bridge) rxLoop(ctx context.Context) {
 	for {
 		select {
@@ -707,5 +769,5 @@ func (b *Bridge) Close() {
 	b.chanEP.Close()
 	b.wg.Wait()
 	b.stack.Close()
-	b.soc.Detach(managementPort)
+	b.soc.Detach(b.mgmtPort)
 }

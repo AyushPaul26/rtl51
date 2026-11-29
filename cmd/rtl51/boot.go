@@ -13,23 +13,101 @@ import (
 	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
 
-func bootEmulator(soc *rtl837x.SoC, httpAddr, writeFlashPath string, maxCycles uint64) error {
+type bootOptions struct {
+	httpAddr       string
+	writeFlashPath string
+	maxCycles      uint64
+	pcapPath       string
+	portMap        string
+	mgmtFrontPort  int
+	portSpecs      []string
+}
+
+func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	bridge, err := netbridge.NewBridge(soc)
+	if opts.portMap != "" {
+		board, err := rtl837x.ParsePortMap(opts.portMap, soc.ASIC.Regs[rtl837x.RegModelNameInfo])
+		if err != nil {
+			return fmt.Errorf("invalid -portmap: %w", err)
+		}
+		soc.SetBoard(board)
+	}
+
+	mgmtFront := opts.mgmtFrontPort
+	if mgmtFront == 0 {
+		mgmtFront = 1
+	}
+	mgmtChip, ok := soc.Board.ChipPort(mgmtFront)
+	if !ok {
+		return fmt.Errorf("invalid -mgmt-port %d (board %s has %d front ports)", mgmtFront, soc.Board.Name, len(soc.Board.FrontToChip))
+	}
+
+	type resolvedTunnel struct {
+		spec     netbridge.PortSpec
+		chipPort uint8
+	}
+	var tunnels []resolvedTunnel
+	seenFront := make(map[int]bool)
+	for _, rawSpec := range opts.portSpecs {
+		ps, err := netbridge.ParsePortSpec(rawSpec)
+		if err != nil {
+			return err
+		}
+		chipPort, ok := soc.Board.ChipPort(ps.FrontPort)
+		if !ok {
+			return fmt.Errorf("front port %d out of range for board %s (1..%d)", ps.FrontPort, soc.Board.Name, len(soc.Board.FrontToChip))
+		}
+		if ps.FrontPort == mgmtFront || chipPort == mgmtChip {
+			return fmt.Errorf("front port %d (chip port %d) is already used as -mgmt-port", ps.FrontPort, chipPort)
+		}
+		if seenFront[ps.FrontPort] {
+			return fmt.Errorf("duplicate -port for front port %d", ps.FrontPort)
+		}
+		seenFront[ps.FrontPort] = true
+		tunnels = append(tunnels, resolvedTunnel{spec: ps, chipPort: chipPort})
+	}
+
+	if opts.pcapPath != "" {
+		pcapSink, err := rtl837x.OpenPcap(opts.pcapPath, soc.Board)
+		if err != nil {
+			return fmt.Errorf("failed to open pcap %s: %w", opts.pcapPath, err)
+		}
+		soc.SetPcap(pcapSink)
+		defer func() {
+			soc.SetPcap(nil)
+			_ = pcapSink.Close()
+		}()
+	}
+
+	bridge, err := netbridge.NewBridgeOnPort(soc, mgmtChip)
 	if err != nil {
 		return fmt.Errorf("failed to initialize network bridge: %w", err)
 	}
 	defer bridge.Close()
 
-	if httpAddr != "" {
-		ln, err := bridge.StartTCPProxy(ctx, httpAddr, 80)
+	for _, t := range tunnels {
+		link, err := netbridge.StartUDPLink(ctx, soc, t.chipPort, t.spec.BindAddr, t.spec.PeerAddr)
 		if err != nil {
-			return fmt.Errorf("failed to listen on %s: %w", httpAddr, err)
+			return fmt.Errorf("failed to bind -port %d (%s): %w", t.spec.FrontPort, t.spec.BindAddr, err)
 		}
-		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 (chip=0x%08X, otp=%s)\n",
-			ln.Addr().String(), bridge.SwitchIP(), soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
+		defer link.Close()
+		peer := t.spec.PeerAddr
+		if peer == "" {
+			peer = "<learned>"
+		}
+		fmt.Fprintf(os.Stderr, "[rtl51] Port %d (chip %d) UDP %s (peer=%s)\n",
+			t.spec.FrontPort, t.chipPort, link.Addr().String(), peer)
+	}
+
+	if opts.httpAddr != "" {
+		ln, err := bridge.StartTCPProxy(ctx, opts.httpAddr, 80)
+		if err != nil {
+			return fmt.Errorf("failed to listen on %s: %w", opts.httpAddr, err)
+		}
+		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 on port %d/chip %d (chip=0x%08X, otp=%s)\n",
+			ln.Addr().String(), bridge.SwitchIP(), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
 	}
 
 	// Read stdin lines and forward to emulated UART RX. A blocked Read can't be interrupted,
@@ -68,14 +146,14 @@ func bootEmulator(soc *rtl837x.SoC, httpAddr, writeFlashPath string, maxCycles u
 
 		if soc.CPU.Cycles < fastBootCycles {
 			soc.StepBatch(100_000)
-			if maxCycles > 0 && soc.CPU.Cycles >= maxCycles {
+			if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
 				break
 			}
 			continue
 		}
 
 		soc.StepBatch(stepChunk)
-		if maxCycles > 0 && soc.CPU.Cycles >= maxCycles {
+		if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
 			break
 		}
 		// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
@@ -83,11 +161,11 @@ func bootEmulator(soc *rtl837x.SoC, httpAddr, writeFlashPath string, maxCycles u
 	}
 
 done:
-	if writeFlashPath != "" {
-		if err := os.WriteFile(writeFlashPath, soc.Flash.Data, 0o644); err != nil {
-			return fmt.Errorf("failed to write flash image to %s: %w", writeFlashPath, err)
+	if opts.writeFlashPath != "" {
+		if err := os.WriteFile(opts.writeFlashPath, soc.Flash.Data, 0o644); err != nil {
+			return fmt.Errorf("failed to write flash image to %s: %w", opts.writeFlashPath, err)
 		}
-		fmt.Fprintf(os.Stderr, "\n[rtl51] Persisted flash image to %s\n", writeFlashPath)
+		fmt.Fprintf(os.Stderr, "\n[rtl51] Persisted flash image to %s\n", opts.writeFlashPath)
 	}
 	return nil
 }

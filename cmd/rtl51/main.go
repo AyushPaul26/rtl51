@@ -158,11 +158,24 @@ func cmdOTP(args []string) {
 	fmt.Printf("Hex:   %s\n", hex.EncodeToString(otp))
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return fmt.Sprintf("%v", *s) }
+func (s *stringSliceFlag) Set(val string) error {
+	*s = append(*s, val)
+	return nil
+}
+
 func cmdBoot(args []string) {
 	fs := flag.NewFlagSet("boot", flag.ExitOnError)
-	httpAddr := fs.String("http", "127.0.0.1:8080", "Host address to forward HTTP traffic into the emulated switch")
-	writeFlash := fs.String("write-flash", "", "Optional output file path to persist in-memory flash modifications on exit")
-	maxCycles := fs.Uint64("max-cycles", 0, "Optional maximum CPU cycles to execute (0 = run until interrupted)")
+	var opts bootOptions
+	fs.StringVar(&opts.httpAddr, "http", "127.0.0.1:8080", "Host address to forward HTTP traffic into the emulated switch")
+	fs.StringVar(&opts.writeFlashPath, "write-flash", "", "Optional output file path to persist in-memory flash modifications on exit")
+	fs.Uint64Var(&opts.maxCycles, "max-cycles", 0, "Optional maximum CPU cycles to execute (0 = run until interrupted)")
+	fs.StringVar(&opts.pcapPath, "pcap", "", "Optional output file path to write per-port pcapng capture")
+	fs.StringVar(&opts.portMap, "portmap", "", "Optional comma-separated front-to-chip port map (e.g. 4,5,6,7,8,3)")
+	fs.IntVar(&opts.mgmtFrontPort, "mgmt-port", 1, "1-based front-panel port for the gVisor management host")
+	fs.Var((*stringSliceFlag)(&opts.portSpecs), "port", "Repeatable UDP port tunnel: <front>=<bind [host]:port>[,peer=<host:port>]")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "Usage: rtl51 boot [options] <firmware.bin>")
@@ -181,7 +194,7 @@ func cmdBoot(args []string) {
 		os.Exit(1)
 	}
 
-	if err := bootEmulator(soc, *httpAddr, *writeFlash, *maxCycles); err != nil {
+	if err := bootEmulator(soc, opts); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

@@ -21,6 +21,9 @@ import (
 var httpClientTimeout = 3 * time.Second
 
 func TestWebUILoginAndFactoryCGI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	dumps := []string{
 		"../../firmwares/SWTG115AS-v2.0.bin",
 		"../../firmwares/SWTG118AS-v2.0.bin",
@@ -163,6 +166,9 @@ func testWebUIOnDump(t *testing.T, dumpPath string) {
 }
 
 func TestSirivisionWebUI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/S25G2109F-240710EN-U.bin")
 	if err != nil {
 		t.Skipf("S25G2109F-240710EN-U.bin not present: %v", err)
@@ -240,6 +246,9 @@ func TestSirivisionWebUI(t *testing.T) {
 }
 
 func TestHasivoPoEWebUI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
 	if err != nil {
 		t.Skipf("Hasivo firmware not present: %v", err)
@@ -341,6 +350,9 @@ func TestHasivoPoEWebUI(t *testing.T) {
 }
 
 func TestMacFwdTblInMemory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	for _, fw := range []string{
 		"../../firmwares/SWTG118AS-v2.0.bin",
 		"../../firmwares/SWTG115AS-v2.0.bin",
@@ -450,6 +462,9 @@ func TestMacFwdTblInMemory(t *testing.T) {
 }
 
 func TestIPCGIChangeAndDHCP(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/SWTG118AS-v2.0.bin")
 	if err != nil {
 		t.Fatalf("LoadReadOnly failed: %v", err)

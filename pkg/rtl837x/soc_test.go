@@ -9,6 +9,9 @@ import (
 )
 
 func TestBootSWTG118ASV2(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	const dumpsRoot = "../../firmwares"
 	cases := []struct {
 		relPath    string
@@ -106,6 +109,9 @@ func TestBootSWTG118ASV2(t *testing.T) {
 }
 
 func TestBootStandaloneUpdateImage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	// Extract a standalone Web Update .bin image (ImageKindUpdate, magic 0x12345678) from SWTG118AS-v2.0.bin
 	// and verify that NewSoC unpacks and boots it directly without needing a separate Loader image.
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/SWTG118AS-v2.0.bin")
@@ -144,6 +150,9 @@ func TestBootStandaloneUpdateImage(t *testing.T) {
 }
 
 func TestInspectSirivision(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/S25G2109F-240710EN-U.bin")
 	if err != nil {
 		t.Skipf("S25G2109F-240710EN-U.bin not present: %v", err)
@@ -175,6 +184,9 @@ func TestInspectSirivision(t *testing.T) {
 }
 
 func TestInspectHasivoPSE(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
 	raw, info, err := firmware.LoadReadOnly("../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
 	if err != nil {
 		t.Skipf("Hasivo firmware not present: %v", err)

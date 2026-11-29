@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/brennoo/rtl51/pkg/firmware"
 	"github.com/brennoo/rtl51/pkg/mcs51"
@@ -26,6 +27,7 @@ const maxBankStackDepth = 64
 type SoC struct {
 	CPU        *mcs51.CPU
 	Info       firmware.ImageInfo
+	Board      BoardProfile
 	Flash      *FlashController
 	ASIC       *ASIC
 	NIC        *NIC
@@ -44,6 +46,9 @@ type SoC struct {
 	attachments  [numChipPorts]*Attachment
 	ingress      [numChipPorts][][]byte
 	ingressDrops [numChipPorts]uint64
+	egressDrops  [numChipPorts]uint64
+	pcap         *PcapSink
+	cpuMAC       atomic.Uint64 // 1<<48 | MAC of the last CPU-sent ARP/IPv4 frame; 0 until then
 }
 
 // NewSoC initializes a complete RTL837x switch SoC from a raw firmware image slice.
@@ -59,6 +64,7 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 	}
 	s := &SoC{
 		Info:      info,
+		Board:     DefaultBoard(info),
 		SerialOut: serialOut,
 	}
 
