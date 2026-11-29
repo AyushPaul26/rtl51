@@ -37,8 +37,6 @@ const (
 	RegModelNameInfo  uint16 = 0x0004
 	RegChipInfo       uint16 = 0x000C
 	RegReset          uint16 = 0x0024
-	RegGPIOOut0       uint16 = 0x003C
-	RegGPIOOut1       uint16 = 0x0040
 	RegGPIOIn0        uint16 = 0x0044
 	RegGPIOIn1        uint16 = 0x0048
 	RegTMResult       uint16 = 0x0340
@@ -49,7 +47,6 @@ const (
 	RegI2CRegAddr     uint16 = 0x0420
 	RegI2CData        uint16 = 0x0424
 	RegSecCounter     uint16 = 0x06F4
-	RegSecCounter2    uint16 = 0x06F8
 	RegStatGet        uint16 = 0x0F60
 	RegStatVHigh      uint16 = 0x0F64
 	RegStatVLow       uint16 = 0x0F68
@@ -70,15 +67,8 @@ const (
 	RegLinks          uint16 = 0x63F0
 	RegLinks89        uint16 = 0x63F4
 	RegLinksDuplex    uint16 = 0x63F8 // bit p: full duplex [assumed]; LACP only runs on set ports [PROBE]
-	RegSMICtrl        uint16 = 0x6454
-	RegNICBuffSizeTX  uint16 = 0x7844
-	RegNICRXBuffRX    uint16 = 0x7848
 	RegNICRXCmd       uint16 = 0x784C
 	RegNICTXCmd       uint16 = 0x7850
-	RegNICIntSts      uint16 = 0x7854
-	RegNICIntMsk      uint16 = 0x7858
-	RegNICRXCtrl      uint16 = 0x785C
-	RegNICTXCtrl      uint16 = 0x7860
 	RegNICRXBuffData  uint16 = 0x7874
 	RegCPURXCurrPkt   uint16 = 0x787C
 	RegNICTXBuffAvail uint16 = 0x7880
@@ -104,7 +94,8 @@ type ASIC struct {
 	OnSoftReset func()
 }
 
-// NewASIC initializes the Switchcore register file with RTL8372/RTL8373 Rev C power-on defaults.
+// NewASIC initializes the Switchcore register file with the RTL8372/RTL8373 Rev C power-on defaults
+// dal_rtl8373_switch_init() needs.
 func NewASIC(chipID uint32) *ASIC {
 	if chipID == 0 {
 		chipID = 0x83730000 // RTL8373 (required by dal_rtl8373_switch_init to run rtl8373_8224_init and set CHIP_TYPE)
@@ -114,13 +105,6 @@ func NewASIC(chipID uint32) *ASIC {
 		PHYRegs: make(map[uint32]uint16),
 		PHYSRAM: make(map[uint32]uint16),
 	}
-	a.ResetDefaults(chipID)
-	return a
-}
-
-// ResetDefaults populates the initial register values required by dal_rtl8373_switch_init().
-func (a *ASIC) ResetDefaults(chipID uint32) {
-	clear(a.Regs[:])
 	a.Regs[RegModelNameInfo] = chipID
 	// RTL8373_CHIP_INFO_ADDR (0x000C): RL_VID (bits 31:28) = 2 (Rev C), RL_ID = 0x6818
 	a.Regs[RegChipInfo] = 0x20006818
@@ -154,7 +138,6 @@ func (a *ASIC) ResetDefaults(chipID uint32) {
 	}
 
 	// Pre-populate 4-port IEEE 802.3af/at/bt I2C PSE controller registers:
-	clear(a.PSERegs[:])
 	a.PSERegs[0x0C] = 0x91 // Device ID expected by POE_MSG_GET_DEV_ALIVE (0xCB86)
 	a.PSERegs[0x14] = 0x0F // Port Enable mask (bits 3..0 = ports 0..3 enabled)
 	a.PSERegs[0x01] = 0x4F // Port Power Good status (0x40 = Vmain OK, bits 3..0 = ports 0..3 delivering power)
@@ -177,20 +160,16 @@ func (a *ASIC) ResetDefaults(chipID uint32) {
 		a.PSERegs[0x22+p*2] = 0xC8
 	}
 
-	clear(a.L2Table[:])
-	a.highestL2Idx = 0
+	return a
 }
 
 // EncodeL2Unicast packs an RTL8373 96-bit L2 unicast LUT entry ([3]uint32 for 0x5CCC..0x5CD4).
-func EncodeL2Unicast(mac [6]byte, vid uint16, port uint8, isStatic, auth bool, age uint8) [3]uint32 {
+func EncodeL2Unicast(mac [6]byte, vid uint16, port uint8, isStatic bool, age uint8) [3]uint32 {
 	w0 := (uint32(mac[2]) << 24) | (uint32(mac[3]) << 16) | (uint32(mac[4]) << 8) | uint32(mac[5])
 	w1 := ((uint32(port) & 0x03) << 30) | (1 << 29) | ((uint32(vid) & 0x0FFF) << 16) | (uint32(mac[0]) << 8) | uint32(mac[1])
 	w2 := ((uint32(age) & 0x07) << 2) | ((uint32(port) >> 2) & 0x03)
 	if isStatic {
 		w2 |= (1 << 16)
-	}
-	if auth {
-		w2 |= (1 << 5)
 	}
 	return [3]uint32{w0, w1, w2}
 }
@@ -325,56 +304,41 @@ func (a *ASIC) AttachSFRs(cpu *mcs51.CPU) {
 		c.SetRawSFR(SFR_EXEC_GO, 0)
 		c.SetRawSFR(SFR_EXEC_STATUS, 0)
 
+		regAddr := uint16(c.RawSFR(SFR_REG_ADDRH))<<8 | uint16(c.RawSFR(SFR_REG_ADDRL))
+		sdsPage := uint32(c.RawSFR(SFR_SDS_PAGE))
+		sdsKey := (sdsPage&1)<<16 | (sdsPage>>1)<<8 | uint32(c.RawSFR(SFR_SDS_REG)) // sdsID | page | reg
+		dev := uint32(c.RawSFR(SFR_SMI_DEV)) & 0x1F
+		smiReg := uint32(c.RawSFR(SFR_SMI_REG_H))<<8 | uint32(c.RawSFR(SFR_SMI_REG_L))
+		val16 := uint16(c.RawSFR(SFR_DATA_8))<<8 | uint16(c.RawSFR(SFR_DATA_0))
+		set16 := func(v uint16) {
+			c.SetRawSFR(SFR_DATA_8, byte(v>>8))
+			c.SetRawSFR(SFR_DATA_0, byte(v))
+		}
+
 		switch cmd {
 		case ExecReadReg:
-			regAddr := (uint16(c.RawSFR(SFR_REG_ADDRH)) << 8) | uint16(c.RawSFR(SFR_REG_ADDRL))
 			val := a.ReadReg(regAddr)
 			c.SetRawSFR(SFR_DATA_24, byte(val>>24))
 			c.SetRawSFR(SFR_DATA_16, byte(val>>16))
-			c.SetRawSFR(SFR_DATA_8, byte(val>>8))
-			c.SetRawSFR(SFR_DATA_0, byte(val))
+			set16(uint16(val))
 
 		case ExecWriteReg:
-			regAddr := (uint16(c.RawSFR(SFR_REG_ADDRH)) << 8) | uint16(c.RawSFR(SFR_REG_ADDRL))
-			val := (uint32(c.RawSFR(SFR_DATA_24)) << 24) |
-				(uint32(c.RawSFR(SFR_DATA_16)) << 16) |
-				(uint32(c.RawSFR(SFR_DATA_8)) << 8) |
-				uint32(c.RawSFR(SFR_DATA_0))
-			a.WriteReg(regAddr, val)
+			a.WriteReg(regAddr, uint32(c.RawSFR(SFR_DATA_24))<<24|uint32(c.RawSFR(SFR_DATA_16))<<16|uint32(val16))
 
 		case ExecReadSDS:
-			sdsPage := uint32(c.RawSFR(SFR_SDS_PAGE))
-			sdsReg := uint32(c.RawSFR(SFR_SDS_REG))
-			sdsID := sdsPage & 1
-			page := sdsPage >> 1
-			val := a.SDSRegs[(sdsID<<16)|(page<<8)|sdsReg]
-			c.SetRawSFR(SFR_DATA_8, byte(val>>8))
-			c.SetRawSFR(SFR_DATA_0, byte(val))
+			set16(a.SDSRegs[sdsKey])
 
 		case ExecWriteSDS:
-			sdsPage := uint32(c.RawSFR(SFR_SDS_PAGE))
-			sdsReg := uint32(c.RawSFR(SFR_SDS_REG))
-			sdsID := sdsPage & 1
-			page := sdsPage >> 1
-			val := (uint16(c.RawSFR(SFR_DATA_8)) << 8) | uint16(c.RawSFR(SFR_DATA_0))
-			a.SDSRegs[(sdsID<<16)|(page<<8)|sdsReg] = val
+			a.SDSRegs[sdsKey] = val16
 
 		case ExecReadSMI:
-			phyID := uint32(c.RawSFR(SFR_DATA_16)) & 0x1F
-			dev := uint32(c.RawSFR(SFR_SMI_DEV)) & 0x1F
-			reg := (uint32(c.RawSFR(SFR_SMI_REG_H)) << 8) | uint32(c.RawSFR(SFR_SMI_REG_L))
-			val := a.readPHY(phyID, dev, reg)
-			c.SetRawSFR(SFR_DATA_8, byte(val>>8))
-			c.SetRawSFR(SFR_DATA_0, byte(val))
+			set16(a.readPHY(uint32(c.RawSFR(SFR_DATA_16))&0x1F, dev, smiReg))
 
 		case ExecWriteSMI:
-			phyMask := uint16(c.RawSFR(SFR_SMI_PHYMASK)) | (uint16(c.RawSFR(SFR_DATA_24)&1) << 8)
-			dev := uint32(c.RawSFR(SFR_SMI_DEV)) & 0x1F
-			reg := (uint32(c.RawSFR(SFR_SMI_REG_H)) << 8) | uint32(c.RawSFR(SFR_SMI_REG_L))
-			val := (uint16(c.RawSFR(SFR_DATA_8)) << 8) | uint16(c.RawSFR(SFR_DATA_0))
+			phyMask := uint16(c.RawSFR(SFR_SMI_PHYMASK)) | uint16(c.RawSFR(SFR_DATA_24)&1)<<8
 			for p := range uint32(10) {
-				if (phyMask & (1 << p)) != 0 {
-					a.writePHY(p, dev, reg, val)
+				if phyMask>>p&1 != 0 {
+					a.writePHY(p, dev, smiReg, val16)
 				}
 			}
 		}
@@ -563,25 +527,21 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 	}
 
 	readMethod := (a.Regs[RegTblData0] >> 14) & 0x0F
+	a.Regs[RegTblData0] = readMethodBits // miss unless hit overrides it
+	hit := func(idx int) {
+		rec := a.L2Table[idx]
+		a.Regs[RegL2DataOutA], a.Regs[RegL2DataOutB], a.Regs[RegL2DataOutC] = rec[0], rec[1], rec[2]
+		a.Regs[RegTblData0] = readMethodBits | (1 << 12) | uint32(idx)
+	}
 	switch readMethod {
 	case 0: // LUT_READ_METHOD_MAC
 		if i := a.findL2(a.Regs[RegTblDataInA], a.Regs[RegTblDataInB]); i >= 0 {
-			rec := a.L2Table[i]
-			a.Regs[RegL2DataOutA] = rec[0]
-			a.Regs[RegL2DataOutB] = rec[1]
-			a.Regs[RegL2DataOutC] = rec[2]
-			a.Regs[RegTblData0] = readMethodBits | (1 << 12) | uint32(i)
-			return
+			hit(i)
 		}
-		a.Regs[RegTblData0] = readMethodBits
 
 	case 1: // LUT_READ_METHOD_ADDRESS
 		if a.isL2EntryValid(entry) {
-			rec := a.L2Table[entry]
-			a.Regs[RegL2DataOutA] = rec[0]
-			a.Regs[RegL2DataOutB] = rec[1]
-			a.Regs[RegL2DataOutC] = rec[2]
-			a.Regs[RegTblData0] = readMethodBits | (1 << 12) | uint32(entry)
+			hit(entry)
 		} else {
 			a.Regs[RegL2DataOutA] = 0
 			a.Regs[RegL2DataOutB] = 0
@@ -601,17 +561,10 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 		for offset := range limit {
 			idx := (start + offset) % limit
 			if a.isL2EntryValid(idx) && (readMethod == 2 || l2KindOf(a.L2Table[idx]) == l2Unicast) {
-				rec := a.L2Table[idx]
-				a.Regs[RegL2DataOutA] = rec[0]
-				a.Regs[RegL2DataOutB] = rec[1]
-				a.Regs[RegL2DataOutC] = rec[2]
-				a.Regs[RegTblData0] = readMethodBits | (1 << 12) | uint32(idx)
+				hit(idx)
 				return
 			}
 		}
-		a.Regs[RegTblData0] = readMethodBits
-
-	default: // Multicast / L3 table searches
-		a.Regs[RegTblData0] = readMethodBits
+		// Other methods (multicast / L3 table searches) always miss.
 	}
 }

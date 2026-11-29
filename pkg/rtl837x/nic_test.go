@@ -15,21 +15,25 @@ func txPacket(n int, fill byte) []byte {
 	return pkt
 }
 
+// txDMA stages pkt at XDATA 0x1000 and DMAs it, rounded up to 8-byte words, to TX ring offset off.
+// It returns the bytes written.
+func txDMA(n *NIC, xdata []byte, off int, pkt []byte) int {
+	copy(xdata[0x1000:], pkt)
+	count := (len(pkt) + 7) / 8 * 8
+	n.mu.Lock()
+	n.txDMALocked(off, xdata, 0x1000, count)
+	n.mu.Unlock()
+	return count
+}
+
 func TestNICTXDrainsAllQueuedPackets(t *testing.T) {
-	n := NewNIC(NewASIC(0x83730000))
+	n := NewNIC(NewASIC(chip8373))
 	var got [][]byte
 	n.OnTXFrame = func(eth []byte, _ CPUTag, _ bool) { got = append(got, eth) }
 
 	xdata := make([]byte, 0x10000)
 	off := 0
-	queue := func(pkt []byte) {
-		copy(xdata[0x1000:], pkt)
-		words := (len(pkt) + 7) / 8
-		n.mu.Lock()
-		n.txDMALocked(off, xdata, 0x1000, words*8)
-		n.mu.Unlock()
-		off += words * 8
-	}
+	queue := func(pkt []byte) { off += txDMA(n, xdata, off, pkt) }
 
 	queue(txPacket(60, 0xA1))
 	queue(txPacket(70, 0xB2))
@@ -58,16 +62,11 @@ func TestNICTXDrainsAllQueuedPackets(t *testing.T) {
 }
 
 func TestNICTXResyncs(t *testing.T) {
-	n := NewNIC(NewASIC(0x83730000))
+	n := NewNIC(NewASIC(chip8373))
 	var sent int
 	n.OnTXFrame = func([]byte, CPUTag, bool) { sent++ }
 	xdata := make([]byte, 0x10000)
-	dma := func(off int, pkt []byte) {
-		copy(xdata[0x1000:], pkt)
-		n.mu.Lock()
-		n.txDMALocked(off, xdata, 0x1000, (len(pkt)+7)/8*8)
-		n.mu.Unlock()
-	}
+	dma := func(off int, pkt []byte) { txDMA(n, xdata, off, pkt) }
 	slot := func() uint32 { v, _ := n.HandleASICRead(RegCPUTXCurrPkt); return v }
 
 	// A descriptor claiming more than was written: resync to the write end, nothing sent.

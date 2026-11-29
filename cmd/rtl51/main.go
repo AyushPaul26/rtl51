@@ -158,14 +158,6 @@ func cmdOTP(args []string) {
 	fmt.Printf("Hex:   %s\n", hex.EncodeToString(otp))
 }
 
-type stringSliceFlag []string
-
-func (s *stringSliceFlag) String() string { return fmt.Sprintf("%v", *s) }
-func (s *stringSliceFlag) Set(val string) error {
-	*s = append(*s, val)
-	return nil
-}
-
 func cmdBoot(args []string) {
 	fs := flag.NewFlagSet("boot", flag.ExitOnError)
 	var opts bootOptions
@@ -175,7 +167,10 @@ func cmdBoot(args []string) {
 	fs.StringVar(&opts.pcapPath, "pcap", "", "Optional output file path to write per-port pcapng capture")
 	fs.StringVar(&opts.portMap, "portmap", "", "Optional comma-separated front-to-chip port map (e.g. 4,5,6,7,8,3)")
 	fs.IntVar(&opts.mgmtFrontPort, "mgmt-port", 1, "1-based front-panel port for the gVisor management host")
-	fs.Var((*stringSliceFlag)(&opts.portSpecs), "port", "Repeatable UDP port tunnel: <front>=<bind [host]:port>[,peer=<host:port>]")
+	fs.Func("port", "Repeatable UDP port tunnel: <front>=<bind [host]:port>[,peer=<host:port>]", func(v string) error {
+		opts.portSpecs = append(opts.portSpecs, v)
+		return nil
+	})
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "Usage: rtl51 boot [options] <firmware.bin>")

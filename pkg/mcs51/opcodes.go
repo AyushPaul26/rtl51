@@ -34,7 +34,7 @@ func (c *CPU) Step() uint32 {
 		rel := int8(c.fetch8())
 		if c.ReadBit(bit) {
 			c.WriteBit(bit, false)
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x11, 0x31, 0x51, 0x71, 0x91, 0xB1, 0xD1, 0xF1: // ACALL addr11
@@ -73,7 +73,7 @@ func (c *CPU) Step() uint32 {
 		bit := c.fetch8()
 		rel := int8(c.fetch8())
 		if c.ReadBit(bit) {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x22: // RET
@@ -95,7 +95,7 @@ func (c *CPU) Step() uint32 {
 		bit := c.fetch8()
 		rel := int8(c.fetch8())
 		if !c.ReadBit(bit) {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x32: // RETI
@@ -127,7 +127,7 @@ func (c *CPU) Step() uint32 {
 	case 0x40: // JC rel
 		rel := int8(c.fetch8())
 		if c.CY() {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x42: // ORL direct, A
@@ -150,7 +150,7 @@ func (c *CPU) Step() uint32 {
 	case 0x50: // JNC rel
 		rel := int8(c.fetch8())
 		if !c.CY() {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x52: // ANL direct, A
@@ -173,7 +173,7 @@ func (c *CPU) Step() uint32 {
 	case 0x60: // JZ rel
 		rel := int8(c.fetch8())
 		if c.A() == 0 {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x62: // XRL direct, A
@@ -196,7 +196,7 @@ func (c *CPU) Step() uint32 {
 	case 0x70: // JNZ rel
 		rel := int8(c.fetch8())
 		if c.A() != 0 {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0x72: // ORL C, bit
@@ -222,7 +222,7 @@ func (c *CPU) Step() uint32 {
 
 	case 0x80: // SJMP rel
 		rel := int8(c.fetch8())
-		c.PC = uint16(int32(c.PC) + int32(rel))
+		c.jumpRel(rel)
 		cyc = 2
 	case 0x82: // ANL C, bit
 		bit := c.fetch8()
@@ -321,39 +321,21 @@ func (c *CPU) Step() uint32 {
 		c.SetCY(!c.CY())
 	case 0xB4: // CJNE A, #imm, rel
 		imm := c.fetch8()
-		rel := int8(c.fetch8())
-		a := c.A()
-		c.SetCY(a < imm)
-		if a != imm {
-			c.PC = uint16(int32(c.PC) + int32(rel))
-		}
+		c.cjne(c.A(), imm, int8(c.fetch8()))
 		cyc = 2
 	case 0xB5: // CJNE A, direct, rel
 		val := c.ReadDirect(c.fetch8())
-		rel := int8(c.fetch8())
-		a := c.A()
-		c.SetCY(a < val)
-		if a != val {
-			c.PC = uint16(int32(c.PC) + int32(rel))
-		}
+		c.cjne(c.A(), val, int8(c.fetch8()))
 		cyc = 2
 	case 0xB6, 0xB7: // CJNE @Ri, #imm, rel
 		imm := c.fetch8()
 		rel := int8(c.fetch8())
-		val := c.ReadIndirect(c.R(op & 1))
-		c.SetCY(val < imm)
-		if val != imm {
-			c.PC = uint16(int32(c.PC) + int32(rel))
-		}
+		c.cjne(c.ReadIndirect(c.R(op&1)), imm, rel)
 		cyc = 2
 	case 0xB8, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF: // CJNE Rn, #imm, rel
 		imm := c.fetch8()
 		rel := int8(c.fetch8())
-		val := c.R(op & 7)
-		c.SetCY(val < imm)
-		if val != imm {
-			c.PC = uint16(int32(c.PC) + int32(rel))
-		}
+		c.cjne(c.R(op&7), imm, rel)
 		cyc = 2
 
 	case 0xC0: // PUSH direct
@@ -412,7 +394,7 @@ func (c *CPU) Step() uint32 {
 		val := c.ReadDirect(addr) - 1
 		c.WriteDirect(addr, val)
 		if val != 0 {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 	case 0xD6, 0xD7: // XCHD A, @Ri
@@ -427,7 +409,7 @@ func (c *CPU) Step() uint32 {
 		val := c.R(r) - 1
 		c.SetR(r, val)
 		if val != 0 {
-			c.PC = uint16(int32(c.PC) + int32(rel))
+			c.jumpRel(rel)
 		}
 		cyc = 2
 
@@ -469,6 +451,17 @@ func (c *CPU) Step() uint32 {
 	c.Cycles += uint64(cyc)
 	c.StepTimersAndInterrupts(cyc)
 	return cyc
+}
+
+func (c *CPU) jumpRel(rel int8) {
+	c.PC = uint16(int32(c.PC) + int32(rel))
+}
+
+func (c *CPU) cjne(a, b byte, rel int8) {
+	c.SetCY(a < b)
+	if a != b {
+		c.jumpRel(rel)
+	}
 }
 
 func (c *CPU) add(src byte, withCarry bool) {

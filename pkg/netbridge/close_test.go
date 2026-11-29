@@ -1,32 +1,18 @@
 package netbridge
 
 import (
-	"context"
 	"net"
 	"testing"
 	"time"
-
-	"github.com/brennoo/rtl51/pkg/firmware"
-	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
 
 func TestCloseStopsProxyWithoutCallerCancel(t *testing.T) {
-	// Minimal image running "SJMP $".
-	raw := make([]byte, 0x80000)
-	for i := range raw {
-		raw[i] = 0xFF
-	}
-	raw[0], raw[1] = 0x00, 0x40
-	copy(raw[2:], []byte{0x80, 0xFE})
-	soc, err := rtl837x.NewSoC(raw, firmware.ImageInfo{Kind: firmware.ImageKindFullUnmanaged}, nil)
-	if err != nil {
-		t.Fatalf("NewSoC: %v", err)
-	}
-	b, err := NewBridge(soc)
+	b, err := NewBridge(newSyntheticSoC(t))
 	if err != nil {
 		t.Fatalf("NewBridge: %v", err)
 	}
-	ln, err := b.StartTCPProxy(context.Background(), "127.0.0.1:0", 80)
+	// t.Context() stays live until the test returns, so only Close can stop the proxy.
+	ln, err := b.StartTCPProxy(t.Context(), "127.0.0.1:0", 80)
 	if err != nil {
 		t.Fatalf("StartTCPProxy: %v", err)
 	}

@@ -2,7 +2,6 @@ package rtl837x
 
 import (
 	"bytes"
-	"encoding/binary"
 	"sync/atomic"
 )
 
@@ -153,14 +152,8 @@ func (s *SoC) drainIngressLocked() {
 }
 
 func isARPOrIPv4(eth []byte) bool {
-	if len(eth) < 14 {
-		return false
-	}
-	et := binary.BigEndian.Uint16(eth[12:14])
-	if et == 0x8100 && len(eth) >= 18 {
-		et = binary.BigEndian.Uint16(eth[16:18])
-	}
-	return et == 0x0806 || et == 0x0800
+	f, ok := parseFrame(eth)
+	return ok && (f.etype == 0x0806 || f.etype == 0x0800)
 }
 
 func (s *SoC) handleNICTXFrame(eth []byte, tag CPUTag, hasTag bool) {
@@ -173,7 +166,7 @@ func (s *SoC) handleNICTXFrame(eth []byte, tag CPUTag, hasTag bool) {
 	}
 	if s.pcap != nil {
 		if hasTag {
-			pw := tag.PortMask & 0x7FFF
+			pw := tag.PortMask
 			if tag.Allow {
 				pw |= 0x8000
 			}

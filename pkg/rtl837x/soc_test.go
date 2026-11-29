@@ -8,16 +8,54 @@ import (
 	"github.com/brennoo/rtl51/pkg/firmware"
 )
 
+const uBootPrompt = "Please input uboot password"
+
+// bootUntil steps soc in batches of n cycles until the serial log contains want, failing after max batches.
+func bootUntil(t *testing.T, soc *SoC, log *bytes.Buffer, want string, max, n int) {
+	t.Helper()
+	for range max {
+		soc.StepBatch(n)
+		if strings.Contains(log.String(), want) {
+			return
+		}
+	}
+	t.Fatalf("did not reach %q (cycles=%d, PC=0x%04x, PSBANK=0x%02x)\nSerial output:\n%s",
+		want, soc.CPU.Cycles, soc.CPU.PC, soc.CPU.RawSFR(0x96), log.String())
+}
+
+// newFirmwareSoC loads path and returns a SoC logging serial output to the returned buffer.
+func newFirmwareSoC(t *testing.T, path string) (*SoC, *bytes.Buffer) {
+	t.Helper()
+	raw, info, err := firmware.LoadReadOnly(path)
+	if err != nil {
+		t.Fatalf("LoadReadOnly failed: %v", err)
+	}
+	var log bytes.Buffer
+	soc, err := NewSoC(raw, info, &log)
+	if err != nil {
+		t.Fatalf("NewSoC failed: %v", err)
+	}
+	return soc, &log
+}
+
+// checkVLAN1 checks the member/untag set the firmware programmed for the default VLAN.
+func checkVLAN1(t *testing.T, soc *SoC, want uint32) {
+	t.Helper()
+	if got := soc.ASIC.VLANTable[1]; got != want {
+		t.Fatalf("VLANTable[1] = 0x%08X, want 0x%08X", got, want)
+	}
+}
+
 func TestBootSWTG118ASV2(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	const dumpsRoot = "../../firmwares"
 	cases := []struct {
 		relPath    string
 		wantPrompt string
 		loginPass  string
 		postLogin  string
+		wantVLAN1  uint32 // 0: not checked
 	}{
 		{
 			relPath:    "SWTG118AS-v1.0-unmanaged.bin",
@@ -27,83 +65,54 @@ func TestBootSWTG118ASV2(t *testing.T) {
 		},
 		{
 			relPath:    "SWTG118AS-v2.0.bin",
-			wantPrompt: "Please input uboot password",
+			wantPrompt: uBootPrompt,
 			loginPass:  "Switch321\r",
 			postLogin:  "Login OK.",
+			wantVLAN1:  0x0207FFFF,
 		},
 		{
 			relPath:    "SWTG115AS-v2.0.bin",
-			wantPrompt: "Please input uboot password",
+			wantPrompt: uBootPrompt,
 			loginPass:  "Switch321\r",
 			postLogin:  "Login OK.",
+			wantVLAN1:  0x0207E3F8,
 		},
 		{
 			relPath:    "SWTG018AS-A-v2.0.1.bin",
-			wantPrompt: "Please input uboot password",
+			wantPrompt: uBootPrompt,
 			loginPass:  "Lx+2035&asp\r",
 			postLogin:  "Login OK.",
+			wantVLAN1:  0x0207FFFF,
 		},
 		{
 			relPath:    "HRRF_V200.2.5_ZX310S-4T2XH_0422.bin",
-			wantPrompt: "Please input uboot password",
+			wantPrompt: uBootPrompt,
 			loginPass:  "Lx+2035&asp\r",
 			postLogin:  "Login OK.",
+			wantVLAN1:  0x0207E3F8,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.relPath, func(t *testing.T) {
-			raw, info, err := firmware.LoadReadOnly(dumpsRoot + "/" + tc.relPath)
-			if err != nil {
-				t.Fatalf("LoadReadOnly failed: %v", err)
-			}
-
-			var serialLog bytes.Buffer
-			soc, err := NewSoC(raw, info, &serialLog)
-			if err != nil {
-				t.Fatalf("NewSoC failed: %v", err)
-			}
-
+			soc, serialLog := newFirmwareSoC(t, "../../firmwares/"+tc.relPath)
 			const batch = 100_000
-			var booted bool
-			for range 1500 {
+			bootUntil(t, soc, serialLog, tc.wantPrompt, 1500, batch)
+			if tc.loginPass == "" {
+				return
+			}
+			// Run the background polling loop a while to make sure it prints no errors.
+			for range 300 {
 				soc.StepBatch(batch)
-				out := serialLog.String()
-				if strings.Contains(out, tc.wantPrompt) {
-					booted = true
-					break
-				}
 			}
-
-			if !booted {
-				t.Fatalf("did not reach %q (cycles=%d, PC=0x%04x, PSBANK=0x%02x)\nSerial output:\n%s",
-					tc.wantPrompt, soc.CPU.Cycles, soc.CPU.PC, soc.CPU.RawSFR(0x96), serialLog.String())
+			if strings.Contains(serialLog.String(), "Error in getting pvid") {
+				t.Fatalf("background loop printed pvid error:\n%s", serialLog.String())
 			}
-
-			if tc.loginPass != "" {
-				// Run 300 more batches to ensure background polling loop doesn't print any errors (e.g. "Error in getting pvid")
-				for range 300 {
-					soc.StepBatch(batch)
-				}
-				if strings.Contains(serialLog.String(), "Error in getting pvid") {
-					t.Fatalf("background loop printed pvid error:\n%s", serialLog.String())
-				}
-
-				soc.SendSerial([]byte(tc.loginPass))
-				var loggedIn bool
-				for range 200 {
-					soc.StepBatch(batch)
-					if strings.Contains(serialLog.String(), tc.postLogin) {
-						loggedIn = true
-						break
-					}
-				}
-				if !loggedIn {
-					t.Fatalf("did not reach %q after sending password\nSerial output:\n%s",
-						tc.postLogin, serialLog.String())
-				}
+			if tc.wantVLAN1 != 0 {
+				checkVLAN1(t, soc, tc.wantVLAN1)
 			}
-			t.Logf("Boot & CLI verified (%d cycles):\n%s", soc.CPU.Cycles, serialLog.String())
+			soc.SendSerial([]byte(tc.loginPass))
+			bootUntil(t, soc, serialLog, tc.postLogin, 200, batch)
 		})
 	}
 }
@@ -140,74 +149,31 @@ func TestBootStandaloneUpdateImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSoC(updateImg) failed: %v", err)
 	}
-	for range 1200 {
-		soc.StepBatch(100_000)
-		if strings.Contains(serialLog.String(), "Please input uboot password") {
-			return
-		}
-	}
-	t.Fatalf("standalone update image did not boot:\n%s", serialLog.String())
+	bootUntil(t, soc, &serialLog, uBootPrompt, 1200, 100_000)
 }
 
 func TestInspectSirivision(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	raw, info, err := firmware.LoadReadOnly("../../firmwares/S25G2109F-240710EN-U.bin")
-	if err != nil {
-		t.Skipf("S25G2109F-240710EN-U.bin not present: %v", err)
+	soc, serialLog := newFirmwareSoC(t, "../../firmwares/S25G2109F-240710EN-U.bin")
+	if soc.Info.OTPAlgo != firmware.OTPAlgoSirivision {
+		t.Fatalf("expected OTPAlgoSirivision, got %v", soc.Info.OTPAlgo)
 	}
-	if info.OTPAlgo != firmware.OTPAlgoSirivision {
-		t.Fatalf("expected OTPAlgoSirivision, got %v", info.OTPAlgo)
-	}
-	var serialLog bytes.Buffer
-	soc, err := NewSoC(raw, info, &serialLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var passed bool
-	for range 2500 {
-		soc.StepBatch(50_000)
-		if strings.Contains(serialLog.String(), "calibrate Pass!") {
-			passed = true
-			break
-		}
-	}
-	if !passed {
-		t.Fatalf("did not pass Sirivision OTP calibration:\n%s", serialLog.String())
-	}
-	// Step a bit further to see post-calibration boot output
-	for range 200 {
+	bootUntil(t, soc, serialLog, "calibrate Pass!", 2500, 50_000)
+	for range 50 {
 		soc.StepBatch(50_000)
 	}
-	t.Logf("Sirivision boot output:\n%s", serialLog.String())
+	checkVLAN1(t, soc, 0x0207FFFF)
 }
 
 func TestInspectHasivoPSE(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	raw, info, err := firmware.LoadReadOnly("../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
-	if err != nil {
-		t.Skipf("Hasivo firmware not present: %v", err)
-	}
-	var serialLog bytes.Buffer
-	soc, err := NewSoC(raw, info, &serialLog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var booted bool
-	for range 1500 {
-		soc.StepBatch(50_000)
-		if strings.Contains(serialLog.String(), "Please input uboot password") {
-			booted = true
-			break
-		}
-	}
+	soc, serialLog := newFirmwareSoC(t, "../../firmwares/S600WP-4GT-2SX-SEV1.9.bin")
+	bootUntil(t, soc, serialLog, uBootPrompt, 1500, 50_000)
 	out := serialLog.String()
-	if !booted {
-		t.Fatalf("Hasivo did not finish booting:\n%s", out)
-	}
 	for _, want := range []string{
 		"ChipID:0 POE_MSG_GET_DEV_ALIVE pse = 1",
 		"ChipID:0 POE_MSG_GET_PORT_ENABLE pse = 1",
@@ -220,52 +186,8 @@ func TestInspectHasivoPSE(t *testing.T) {
 			t.Fatalf("missing %q in Hasivo serial output:\n%s", want, out)
 		}
 	}
-	t.Logf("Hasivo PoE boot output:\n%s", out)
-}
-
-func TestBootProgramsVLAN1(t *testing.T) {
-	if testing.Short() {
-		t.Skip("boots firmware")
+	for range 50 {
+		soc.StepBatch(50_000)
 	}
-	for _, tc := range []struct {
-		fw   string
-		want uint32
-	}{
-		{"SWTG118AS-v2.0.bin", 0x0207FFFF},
-		{"SWTG018AS-A-v2.0.1.bin", 0x0207FFFF},
-		{"S25G2109F-240710EN-U.bin", 0x0207FFFF},
-		{"S600WP-4GT-2SX-SEV1.9.bin", 0x0207E3F8},
-		{"SWTG115AS-v2.0.bin", 0x0207E3F8},
-		{"HRRF_V200.2.5_ZX310S-4T2XH_0422.bin", 0x0207E3F8},
-	} {
-		t.Run(tc.fw, func(t *testing.T) {
-			raw, info, err := firmware.LoadReadOnly("../../firmwares/" + tc.fw)
-			if err != nil {
-				t.Fatalf("LoadReadOnly failed: %v", err)
-			}
-			var serialLog bytes.Buffer
-			soc, err := NewSoC(raw, info, &serialLog)
-			if err != nil {
-				t.Fatalf("NewSoC failed: %v", err)
-			}
-			var booted bool
-			for range 2500 {
-				soc.StepBatch(50_000)
-				out := serialLog.String()
-				if strings.Contains(out, "Please input uboot password") || strings.Contains(out, "calibrate Pass!") {
-					booted = true
-					break
-				}
-			}
-			if !booted {
-				t.Fatalf("did not boot:\n%s", serialLog.String())
-			}
-			for range 50 {
-				soc.StepBatch(50_000)
-			}
-			if got := soc.ASIC.VLANTable[1]; got != tc.want {
-				t.Fatalf("VLANTable[1] = 0x%08X, want 0x%08X", got, tc.want)
-			}
-		})
-	}
+	checkVLAN1(t, soc, 0x0207E3F8)
 }

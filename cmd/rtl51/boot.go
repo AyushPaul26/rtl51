@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -98,7 +97,7 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 			peer = "<learned>"
 		}
 		fmt.Fprintf(os.Stderr, "[rtl51] Port %d (chip %d) UDP %s (peer=%s)\n",
-			t.spec.FrontPort, t.chipPort, link.Addr().String(), peer)
+			t.spec.FrontPort, t.chipPort, link.Addr(), peer)
 	}
 
 	if opts.httpAddr != "" {
@@ -107,16 +106,15 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 			return fmt.Errorf("failed to listen on %s: %w", opts.httpAddr, err)
 		}
 		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 on port %d/chip %d (chip=0x%08X, otp=%s)\n",
-			ln.Addr().String(), bridge.SwitchIP(), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
+			ln.Addr(), bridge.SwitchIP(), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
 	}
 
 	// Read stdin lines and forward to emulated UART RX. A blocked Read can't be interrupted,
 	// so this goroutine outlives bootEmulator until the next input or process exit.
 	go func() {
-		reader := bufio.NewReader(os.Stdin)
 		buf := make([]byte, 64)
 		for {
-			n, err := reader.Read(buf)
+			n, err := os.Stdin.Read(buf)
 			if ctx.Err() != nil {
 				return
 			}
@@ -137,30 +135,22 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 
 	const stepChunk = 25_000
 	const fastBootCycles = 130_000_000
-	for {
-		select {
-		case <-ctx.Done():
-			goto done
-		default:
-		}
-
-		if soc.CPU.Cycles < fastBootCycles {
+	for ctx.Err() == nil {
+		fastBoot := soc.CPU.Cycles < fastBootCycles
+		if fastBoot {
 			soc.StepBatch(100_000)
-			if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
-				break
-			}
-			continue
+		} else {
+			soc.StepBatch(stepChunk)
 		}
-
-		soc.StepBatch(stepChunk)
 		if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
 			break
 		}
-		// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
-		time.Sleep(50 * time.Microsecond)
+		if !fastBoot {
+			// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
+			time.Sleep(50 * time.Microsecond)
+		}
 	}
 
-done:
 	if opts.writeFlashPath != "" {
 		if err := os.WriteFile(opts.writeFlashPath, soc.Flash.Data, 0o644); err != nil {
 			return fmt.Errorf("failed to write flash image to %s: %w", opts.writeFlashPath, err)

@@ -76,15 +76,12 @@ type CodeBankReader func(pc uint16) byte
 type CPU struct {
 	PC     uint16
 	Cycles uint64
-	Halted bool
 
 	IRAM  [256]byte
 	SFR   [128]byte // Mapped at direct addresses 0x80..0xFF (index = addr - 0x80)
 	XDATA [65536]byte
 
-	ReadCode   CodeBankReader
-	ReadXDATA  func(addr uint16) byte
-	WriteXDATA func(addr uint16, val byte)
+	ReadCode CodeBankReader
 
 	sfrReadHooks  [128]SFRReadHook
 	sfrWriteHooks [128]SFRWriteHook
@@ -105,7 +102,6 @@ func NewCPU(codeReader CodeBankReader) *CPU {
 // Reset initializes the CPU registers to hardware power-on defaults.
 func (c *CPU) Reset() {
 	c.PC = VecReset
-	c.Halted = false
 	c.irqActiveMask = 0
 	clear(c.IRAM[:])
 	clear(c.SFR[:])
@@ -170,12 +166,9 @@ func (c *CPU) WriteDirect(addr, val byte) {
 	idx := addr - 0x80
 	if h := c.sfrWriteHooks[idx]; h != nil {
 		h(c, addr, val)
-		if addr == SFR_ACC || addr == SFR_PSW {
-			c.updateParity()
-		}
-		return
+	} else {
+		c.SFR[idx] = val
 	}
-	c.SFR[idx] = val
 	if addr == SFR_ACC || addr == SFR_PSW {
 		c.updateParity()
 	}
@@ -193,18 +186,11 @@ func (c *CPU) WriteIndirect(addr, val byte) {
 
 // ReadX reads from 16-bit XDATA memory.
 func (c *CPU) ReadX(addr uint16) byte {
-	if c.ReadXDATA != nil {
-		return c.ReadXDATA(addr)
-	}
 	return c.XDATA[addr]
 }
 
 // WriteX writes to 16-bit XDATA memory.
 func (c *CPU) WriteX(addr uint16, val byte) {
-	if c.WriteXDATA != nil {
-		c.WriteXDATA(addr, val)
-		return
-	}
 	c.XDATA[addr] = val
 }
 
@@ -258,10 +244,6 @@ func (c *CPU) PSW() byte {
 	c.updateParity()
 	return c.SFR[SFR_PSW-0x80]
 }
-func (c *CPU) SetPSW(v byte) {
-	c.SFR[SFR_PSW-0x80] = v
-	c.updateParity()
-}
 
 func (c *CPU) DPTR() uint16 {
 	return (uint16(c.SFR[SFR_DPH-0x80]) << 8) | uint16(c.SFR[SFR_DPL-0x80])
@@ -283,30 +265,20 @@ func (c *CPU) SetR(idx, val byte) {
 	c.IRAM[c.regBankBase()+(idx&7)] = val
 }
 
-func (c *CPU) CY() bool { return (c.SFR[SFR_PSW-0x80] & PSW_CY) != 0 }
-func (c *CPU) SetCY(v bool) {
-	if v {
-		c.SFR[SFR_PSW-0x80] |= PSW_CY
-	} else {
-		c.SFR[SFR_PSW-0x80] &^= PSW_CY
-	}
-}
+func (c *CPU) CY() bool     { return (c.SFR[SFR_PSW-0x80] & PSW_CY) != 0 }
+func (c *CPU) SetCY(v bool) { c.setPSWFlag(PSW_CY, v) }
 
-func (c *CPU) AC() bool { return (c.SFR[SFR_PSW-0x80] & PSW_AC) != 0 }
-func (c *CPU) SetAC(v bool) {
-	if v {
-		c.SFR[SFR_PSW-0x80] |= PSW_AC
-	} else {
-		c.SFR[SFR_PSW-0x80] &^= PSW_AC
-	}
-}
+func (c *CPU) AC() bool     { return (c.SFR[SFR_PSW-0x80] & PSW_AC) != 0 }
+func (c *CPU) SetAC(v bool) { c.setPSWFlag(PSW_AC, v) }
 
-func (c *CPU) OV() bool { return (c.SFR[SFR_PSW-0x80] & PSW_OV) != 0 }
-func (c *CPU) SetOV(v bool) {
+func (c *CPU) OV() bool     { return (c.SFR[SFR_PSW-0x80] & PSW_OV) != 0 }
+func (c *CPU) SetOV(v bool) { c.setPSWFlag(PSW_OV, v) }
+
+func (c *CPU) setPSWFlag(mask byte, v bool) {
 	if v {
-		c.SFR[SFR_PSW-0x80] |= PSW_OV
+		c.SFR[SFR_PSW-0x80] |= mask
 	} else {
-		c.SFR[SFR_PSW-0x80] &^= PSW_OV
+		c.SFR[SFR_PSW-0x80] &^= mask
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +53,9 @@ func bootFirmware(t *testing.T, path string) (*rtl837x.SoC, *syncBuffer) {
 	return bootImage(t, raw, info)
 }
 
+// bootPrompts mark a finished boot: the uboot login prompt, or Sirivision's OTP calibration.
+var bootPrompts = []string{"Please input uboot password", "calibrate Pass!"}
+
 // bootImage boots a loaded image until its login prompt.
 func bootImage(t *testing.T, raw []byte, info firmware.ImageInfo) (*rtl837x.SoC, *syncBuffer) {
 	t.Helper()
@@ -62,8 +66,9 @@ func bootImage(t *testing.T, raw []byte, info firmware.ImageInfo) (*rtl837x.SoC,
 	}
 	for range 2500 {
 		soc.StepBatch(50_000)
-		if strings.Contains(log.String(), "Please input uboot password") {
-			for range 20 {
+		out := log.String()
+		if slices.ContainsFunc(bootPrompts, func(p string) bool { return strings.Contains(out, p) }) {
+			for range 50 {
 				soc.StepBatch(50_000)
 			}
 			return soc, log
@@ -71,6 +76,18 @@ func bootImage(t *testing.T, raw []byte, info firmware.ImageInfo) (*rtl837x.SoC,
 	}
 	t.Fatalf("%s did not boot:\n%s", info.Path, log.String())
 	return nil, nil
+}
+
+// bootBridge boots path and attaches a bridge closed at test end.
+func bootBridge(t *testing.T, path string) (*rtl837x.SoC, *syncBuffer, *Bridge) {
+	t.Helper()
+	soc, log := bootFirmware(t, path)
+	bridge, err := NewBridge(soc)
+	if err != nil {
+		t.Fatalf("NewBridge: %v", err)
+	}
+	t.Cleanup(bridge.Close)
+	return soc, log, bridge
 }
 
 // runCPUs steps socs on a background goroutine until the returned stop runs or the test ends.
@@ -94,55 +111,99 @@ func runCPUs(t *testing.T, socs ...*rtl837x.SoC) (stop func()) {
 	return stop
 }
 
-// webClient talks to the switch web UI through bridge and is logged in as admin.
+// webClient talks to the switch web UI as admin, by cookie (and basic auth, which Sirivision uses).
 type webClient struct {
-	t    *testing.T
-	base string
-	c    *http.Client
+	t       *testing.T
+	base    string
+	c       *http.Client
+	cookie  string
+	referer bool // false through the proxy, which injects a default Referer
 }
 
+// newWebClient talks to the switch at ip through bridge and logs in.
 func newWebClient(t *testing.T, bridge *Bridge, ip string) *webClient {
 	t.Helper()
-	w := &webClient{t: t, base: "http://" + ip, c: &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return bridge.DialSwitchTCP(ctx, 80)
-			},
-			DisableKeepAlives: true,
-		},
-		Timeout: 4 * httpClientTimeout,
-	}}
-	w.post("/login.cgi", "username=admin&password=admin&language=EN&Response=f6fdffe48c908deb0f4c3bd36c032e72")
+	w := dialWebClient(t, bridge, ip)
+	w.login()
 	return w
 }
 
-func (w *webClient) do(req *http.Request) string {
+// dialWebClient talks to the switch at ip through bridge without logging in.
+func dialWebClient(t *testing.T, bridge *Bridge, ip string) *webClient {
+	w := newRawWebClient(t, "http://"+ip, &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return bridge.DialSwitchTCP(ctx, 80)
+		},
+		DisableKeepAlives: true,
+	})
+	w.referer = true
+	return w
+}
+
+// newProxyWebClient starts a localhost TCP proxy into bridge and talks through it, not yet logged in.
+// It sends no Referer, so the proxy's default Referer injection is exercised.
+func newProxyWebClient(t *testing.T, bridge *Bridge) *webClient {
+	t.Helper()
+	ln, err := bridge.StartTCPProxy(t.Context(), "127.0.0.1:0", 80)
+	if err != nil {
+		t.Fatalf("StartTCPProxy: %v", err)
+	}
+	return newRawWebClient(t, "http://"+ln.Addr().String(), &http.Transport{DisableKeepAlives: true})
+}
+
+func newRawWebClient(t *testing.T, base string, tr http.RoundTripper) *webClient {
+	return &webClient{t: t, base: base, cookie: adminCookie, c: &http.Client{Transport: tr, Timeout: 4 * httpClientTimeout}}
+}
+
+func (w *webClient) login() {
 	w.t.Helper()
-	req.Header.Set("Cookie", adminCookie)
-	req.Header.Set("Referer", w.base+"/")
+	w.post("/login.cgi", "username=admin&password=admin&language=EN&Response=f6fdffe48c908deb0f4c3bd36c032e72")
+}
+
+// fetch issues a request without failing the test, so it is safe from any goroutine.
+func (w *webClient) fetch(method, path, form string) (int, string, error) {
+	var body io.Reader
+	if form != "" {
+		body = strings.NewReader(form)
+	}
+	req, err := http.NewRequest(method, w.base+path, body)
+	if err != nil {
+		return 0, "", err
+	}
+	if form != "" {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	req.Header.Set("Cookie", w.cookie)
+	if w.referer {
+		req.Header.Set("Referer", w.base+"/")
+	}
+	req.SetBasicAuth("admin", "admin")
 	resp, err := w.c.Do(req)
 	if err != nil {
-		w.t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		w.t.Fatalf("%s %s: status %d, %v", req.Method, req.URL, resp.StatusCode, err)
+	return resp.StatusCode, string(b), err
+}
+
+func (w *webClient) do(method, path, form string) string {
+	w.t.Helper()
+	status, body, err := w.fetch(method, path, form)
+	if err != nil || status != http.StatusOK {
+		w.t.Fatalf("%s %s: status %d, %v\n%s", method, path, status, err, body)
 	}
-	return string(b)
+	return body
 }
 
 func (w *webClient) get(path string) string {
 	w.t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, w.base+path, nil)
-	return w.do(req)
+	return w.do(http.MethodGet, path, "")
 }
 
 func (w *webClient) post(path, form string) string {
 	w.t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, w.base+path, strings.NewReader(form))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	return w.do(req)
+	return w.do(http.MethodPost, path, form)
 }
 
 // waitFor polls fn until it returns true or the timeout passes.
@@ -173,8 +234,10 @@ func (w *webClient) postNoWait(path, form string) {
 	w.t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, w.base+path, strings.NewReader(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Cookie", adminCookie)
-	req.Header.Set("Referer", w.base+"/")
+	req.Header.Set("Cookie", w.cookie)
+	if w.referer {
+		req.Header.Set("Referer", w.base+"/")
+	}
 	c := &http.Client{Transport: w.c.Transport, Timeout: 3 * time.Second}
 	resp, err := c.Do(req)
 	if err == nil {
@@ -213,12 +276,7 @@ func TestFirmwareIGMPSnooping(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	soc, _ := bootFirmware(t, swtg118)
-	bridge, err := NewBridge(soc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bridge.Close)
+	soc, _, bridge := bootBridge(t, swtg118)
 	runCPUs(t, soc)
 	w := newWebClient(t, bridge, soc.Info.IP.String())
 	w.post("/igmp.cgi?page=enable_igmp", "enable_igmp=on")
@@ -243,12 +301,7 @@ func TestFirmwareRSTPBlocksSelfLoop(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	soc, _ := bootFirmware(t, swtg118)
-	bridge, err := NewBridge(soc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bridge.Close)
+	soc, _, bridge := bootBridge(t, swtg118)
 	runCPUs(t, soc)
 	w := newWebClient(t, bridge, soc.Info.IP.String())
 	w.postNoWait("/loop.cgi", "func_type=3&interval_time=2&recover_time=10&cmd=loop")
@@ -259,7 +312,7 @@ func TestFirmwareRSTPBlocksSelfLoop(t *testing.T) {
 	t.Cleanup(ConnectPorts(t.Context(), soc, p2, soc, p3))
 	waitFor(t, 30*time.Second, "a looped port to stop forwarding", func() bool { return stp(p2) != 3 || stp(p3) != 3 })
 	waitFor(t, 30*time.Second, "stp_port to show a non-forwarding port", func() bool {
-		page := w.get("/loop.cgi?page=stp_port")
+		_, page, _ := w.fetch(http.MethodGet, "/loop.cgi?page=stp_port", "") // may time out while the loop storms
 		return strings.Contains(page, "Discarding") || strings.Contains(page, "Blocking")
 	})
 }
@@ -268,12 +321,7 @@ func TestFirmwareRLDPDetectsSelfLoop(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
 	}
-	soc, _ := bootFirmware(t, swtg118)
-	bridge, err := NewBridge(soc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(bridge.Close)
+	soc, _, bridge := bootBridge(t, swtg118)
 	runCPUs(t, soc)
 	w := newWebClient(t, bridge, soc.Info.IP.String())
 	w.post("/loop.cgi", "func_type=1&interval_time=2&recover_time=10&cmd=loop")

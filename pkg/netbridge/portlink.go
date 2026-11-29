@@ -103,7 +103,6 @@ type PortLink struct {
 	once      sync.Once
 
 	DroppedRX atomic.Uint64 // datagrams outside MinFrameBytes..MaxFrameBytes
-	DroppedTX atomic.Uint64 // egress frames sent before a peer was known
 }
 
 // StartUDPLink binds a UDP socket at bindAddr (and optional fixed peerAddr) and attaches it to chipPort on soc.
@@ -139,10 +138,7 @@ func StartPacketLink(ctx context.Context, soc *rtl837x.SoC, chipPort uint8, conn
 		peer:      fixedPeer,
 		cancel:    cancel,
 	}
-	l.wg.Go(func() {
-		<-ctx.Done()
-		_ = conn.Close()
-	})
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	l.wg.Go(func() {
 		l.rxLoop(ctx)
 	})
@@ -166,7 +162,7 @@ func (l *PortLink) Peer() net.Addr {
 func (l *PortLink) Close() {
 	l.once.Do(func() {
 		l.cancel()
-		_ = l.conn.Close()
+		_ = l.conn.Close() // synchronously, so the port can be rebound as soon as Close returns
 		l.wg.Wait()
 		l.soc.Detach(l.chipPort)
 	})
@@ -193,11 +189,7 @@ func (l *PortLink) rxLoop(ctx context.Context) {
 			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 				return
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Millisecond):
-			}
+			time.Sleep(time.Millisecond)
 		}
 	}
 }
@@ -211,11 +203,9 @@ func (l *PortLink) txLoop(ctx context.Context) {
 			l.peerMu.RLock()
 			peer := l.peer
 			l.peerMu.RUnlock()
-			if peer == nil {
-				l.DroppedTX.Add(1)
-				continue
+			if peer != nil {
+				_, _ = l.conn.WriteTo(frame, peer)
 			}
-			_, _ = l.conn.WriteTo(frame, peer)
 		}
 	}
 }
@@ -225,56 +215,33 @@ func (l *PortLink) txLoop(ctx context.Context) {
 func ConnectPorts(ctx context.Context, socA *rtl837x.SoC, portA uint8, socB *rtl837x.SoC, portB uint8) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	attA := socA.Attach(portA)
-	if socA == socB && portA == portB {
+	pump := func(rx <-chan []byte, dst *rtl837x.SoC, port uint8) {
 		wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case f := <-attA.RX:
-					socA.IngressFrame(portA, f)
+				case f := <-rx:
+					dst.IngressFrame(port, f)
 				}
 			}
 		})
-		var once sync.Once
-		return func() {
-			once.Do(func() {
-				cancel()
-				wg.Wait()
-				socA.Detach(portA)
-			})
-		}
 	}
-
-	attB := socB.Attach(portB)
-	wg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case f := <-attA.RX:
-				socB.IngressFrame(portB, f)
-			}
-		}
-	})
-	wg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case f := <-attB.RX:
-				socA.IngressFrame(portA, f)
-			}
-		}
-	})
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			cancel()
-			wg.Wait()
-			socA.Detach(portA)
+	loop := socA == socB && portA == portB
+	attA := socA.Attach(portA)
+	if loop {
+		pump(attA.RX, socA, portA)
+	} else {
+		attB := socB.Attach(portB)
+		pump(attA.RX, socB, portB)
+		pump(attB.RX, socA, portA)
+	}
+	return sync.OnceFunc(func() {
+		cancel()
+		wg.Wait()
+		socA.Detach(portA)
+		if !loop {
 			socB.Detach(portB)
-		})
-	}
+		}
+	})
 }

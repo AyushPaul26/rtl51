@@ -13,10 +13,7 @@ import (
 
 // Additional RTL837x DW8051 SFRs.
 const (
-	SFR_MAP_FLASH_XDATA byte = 0x97
-	SFR_XDATA_CFG_B9    byte = 0xB9
-	SFR_XDATA_CFG_BA    byte = 0xBA
-	SFR_BANK_RET        byte = 0xBB
+	SFR_BANK_RET byte = 0xBB
 )
 
 // maxBankStackDepth bounds the SFR_BANK_RET LIFO stack so a push/pop mismatch can't grow it unbounded.
@@ -68,16 +65,12 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 		SerialOut: serialOut,
 	}
 
-	// Copy initial 16 KB Common Code from flash offset 0x0002..0x4001.
-	if len(rawImage) >= 2+len(s.CommonCode) {
-		copy(s.CommonCode[:], rawImage[2:2+len(s.CommonCode)])
-	}
-
 	flashCtrl, err := NewFlashController(rawImage, info, &s.CommonCode)
 	if err != nil {
 		return nil, err
 	}
 	s.Flash = flashCtrl
+	s.reloadCommonCode()
 
 	// Choose chip ID detected from the firmware image (0x83730000 or 0x83720000).
 	chipID := info.ExpectedChipID
@@ -94,12 +87,10 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 
 	s.CPU = mcs51.NewCPU(s.readCode)
 	s.ASIC.OnSoftReset = func() {
-		if len(s.Flash.Data) >= 2+len(s.CommonCode) {
-			copy(s.CommonCode[:], s.Flash.Data[2:2+len(s.CommonCode)])
-		}
+		s.reloadCommonCode()
 		s.bankStack = s.bankStack[:0]
 		s.CPU.Reset()
-		s.CPU.SetRawSFR(mcs51.SFR_SCON, 0x52) // Keep TI=1 on reset
+		s.resetSCON()
 	}
 
 	// Hook SFR_BANK_RET (0xBB) as a hardware LIFO stack for nested Keil C51 banked calls
@@ -127,6 +118,18 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 	return s, nil
 }
 
+// reloadCommonCode copies the 16 KB Common Code from flash offset 0x0002..0x4001.
+func (s *SoC) reloadCommonCode() {
+	if len(s.Flash.Data) >= 2+len(s.CommonCode) {
+		copy(s.CommonCode[:], s.Flash.Data[2:2+len(s.CommonCode)])
+	}
+}
+
+// resetSCON sets TI=1 so polling putchar (JNB TI, $; CLR TI; MOV SBUF, R7) never deadlocks.
+func (s *SoC) resetSCON() {
+	s.CPU.SetRawSFR(mcs51.SFR_SCON, 0x52)
+}
+
 func (s *SoC) readCode(pc uint16) byte {
 	if pc < 0x4000 {
 		return s.CommonCode[pc]
@@ -143,12 +146,9 @@ func (s *SoC) readCode(pc uint16) byte {
 }
 
 func (s *SoC) attachUARTSFRs() {
-	// Initialize TI=1 so polling putchar (JNB TI, $; CLR TI; MOV SBUF, R7) never deadlocks.
-	s.CPU.SetRawSFR(mcs51.SFR_SCON, 0x52)
+	s.resetSCON()
 
-	s.CPU.SetSFRHooks(mcs51.SFR_SCON, func(c *mcs51.CPU, addr byte) byte {
-		return c.RawSFR(mcs51.SFR_SCON)
-	}, func(c *mcs51.CPU, addr, val byte) {
+	s.CPU.SetSFRHooks(mcs51.SFR_SCON, nil, func(c *mcs51.CPU, addr, val byte) {
 		old := c.RawSFR(mcs51.SFR_SCON)
 		// If RI (bit 0) was cleared by CLR RI (c2 98), impose a realistic baud cooldown before latching the next RX byte
 		// so that echo putchar's XON/XOFF check (JNB RI, ...) does not consume the next input character.
@@ -160,9 +160,7 @@ func (s *SoC) attachUARTSFRs() {
 		c.SetRawSFR(mcs51.SFR_SCON, val|0x02)
 	})
 
-	s.CPU.SetSFRHooks(mcs51.SFR_SBUF, func(c *mcs51.CPU, addr byte) byte {
-		return c.RawSFR(mcs51.SFR_SBUF)
-	}, func(c *mcs51.CPU, addr, val byte) {
+	s.CPU.SetSFRHooks(mcs51.SFR_SBUF, nil, func(c *mcs51.CPU, addr, val byte) {
 		c.SetRawSFR(mcs51.SFR_SBUF, val)
 		// Immediately transmit character and re-assert TI (SCON.1 = 1)
 		if s.SerialOut != nil {
@@ -240,7 +238,7 @@ func (s *SoC) ReadConfigIP() (ip [4]byte, dhcpPending bool, ok bool) {
 		ipBytes := [4]byte{rem[idx+5], rem[idx+6], rem[idx+7], rem[idx+8]}
 		if ipBytes == [4]byte{0, 0, 0, 0} {
 			dhcpPending = true
-		} else if ipBytes[0] != 0 && ipBytes[0] != 0xFF && ipBytes[3] != 0 && ipBytes[3] != 0xFF {
+		} else if validConfigIP(ipBytes) {
 			return ipBytes, false, true
 		}
 		rem = rem[idx+len(magic):]
@@ -250,16 +248,20 @@ func (s *SoC) ReadConfigIP() (ip [4]byte, dhcpPending bool, ok bool) {
 	}
 
 	if len(s.Flash.Data) >= firmware.ConfigUserIPOffset+4 &&
-		binary.BigEndian.Uint32(s.Flash.Data[firmware.ConfigUserOffset:firmware.ConfigUserOffset+4]) == 0x23792379 {
+		binary.BigEndian.Uint32(s.Flash.Data[firmware.ConfigUserOffset:firmware.ConfigUserOffset+4]) == firmware.ConfigMagic {
 		ipBytes := [4]byte{
 			s.Flash.Data[firmware.ConfigUserIPOffset],
 			s.Flash.Data[firmware.ConfigUserIPOffset+1],
 			s.Flash.Data[firmware.ConfigUserIPOffset+2],
 			s.Flash.Data[firmware.ConfigUserIPOffset+3],
 		}
-		if ipBytes[0] != 0 && ipBytes[0] != 0xFF && ipBytes[3] != 0 && ipBytes[3] != 0xFF {
+		if validConfigIP(ipBytes) {
 			return ipBytes, false, true
 		}
 	}
 	return [4]byte{}, false, false
+}
+
+func validConfigIP(ip [4]byte) bool {
+	return ip[0] != 0 && ip[0] != 0xFF && ip[3] != 0 && ip[3] != 0xFF
 }

@@ -5,9 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
+	"slices"
 )
 
 const (
@@ -31,7 +31,9 @@ const (
 	ConfigHSPSEOffset   = 0x1fc028 // 9-byte Hasivo factory PSE config: 1B valid + 4B bt_no + 4B power_bank (W)
 	ConfigFactoryOffset = 0x1fd000
 	ConfigUserOffset    = 0x1fe000
-	ConfigUserIPOffset  = 0x1fe005 // User config IPv4 address offset (after 4-byte 0x23792379 magic + 1-byte DHCP flag)
+	ConfigUserIPOffset  = 0x1fe005 // User config IPv4 address offset (after 4-byte ConfigMagic + 1-byte DHCP flag)
+
+	ConfigMagic uint32 = 0x23792379 // sys_config struct magic
 )
 
 // ImageKind classifies an SWTG###AS binary image.
@@ -68,15 +70,15 @@ type RuntimeHeader struct {
 
 // CalcHeaderSum computes the expected HeaderSum over the 20-byte header with bytes [8:12] zeroed.
 func (h RuntimeHeader) CalcHeaderSum() uint32 {
-	var buf [HeaderLength]byte
-	binary.BigEndian.PutUint32(buf[0:4], h.Magic)
-	binary.BigEndian.PutUint32(buf[4:8], h.Length)
-	// buf[8:12] is 0
-	binary.BigEndian.PutUint32(buf[12:16], h.PayloadSum)
-	binary.BigEndian.PutUint32(buf[16:20], h.Reserved)
+	h.HeaderSum = 0
+	buf := h.Encode()
+	return sum8(buf[:])
+}
+
+func sum8(b []byte) uint32 {
 	var sum uint32
-	for _, b := range buf {
-		sum += uint32(b)
+	for _, v := range b {
+		sum += uint32(v)
 	}
 	return sum
 }
@@ -119,7 +121,6 @@ type ImageInfo struct {
 	Size               int
 	ActiveFlashSize    int // e.g., 0x200000 when upper 2MB of a 4MB dump is 0xFF
 	Kind               ImageKind
-	PrefetchSize       uint16
 	Header             *RuntimeHeader
 	ComputedHeaderSum  uint32
 	ComputedPayloadSum uint32
@@ -133,21 +134,11 @@ type ImageInfo struct {
 	WebDumbMode        [2]byte
 }
 
-// LoadReadOnly opens a firmware file strictly read-only (O_RDONLY) and returns an independent in-memory copy
-// along with its parsed ImageInfo. The underlying file is never modified.
+// LoadReadOnly reads a firmware file into memory and returns it with its parsed ImageInfo.
+// The underlying file is never modified.
 func LoadReadOnly(path string) ([]byte, ImageInfo, error) {
-	f, err := os.Open(path) // O_RDONLY
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, ImageInfo{}, err
-	}
-	defer f.Close()
-
-	stat, err := f.Stat()
-	if err != nil {
-		return nil, ImageInfo{}, err
-	}
-	data := make([]byte, stat.Size())
-	if _, err := io.ReadFull(f, data); err != nil {
 		return nil, ImageInfo{}, err
 	}
 	info, err := Inspect(data, path)
@@ -168,7 +159,6 @@ func Inspect(data []byte, path string) (ImageInfo, error) {
 	le16 := binary.LittleEndian.Uint16(data[:2])
 	switch le16 {
 	case 0x4000:
-		info.PrefetchSize = le16
 		if len(data) >= FullPayloadBlock3Offset+HeaderLength {
 			if h, err := ParseRuntimeHeader(data[FullPayloadBlock3Offset : FullPayloadBlock3Offset+HeaderLength]); err == nil {
 				info.Kind = ImageKindFullManaged
@@ -193,17 +183,8 @@ func Inspect(data []byte, path string) (ImageInfo, error) {
 	}
 
 	// Check if a 4MB image has an entirely erased (0xFF) upper 2MB (like SWTG115AS-v2.bin).
-	if len(data) == 0x400000 {
-		allFF := true
-		for _, b := range data[0x200000:] {
-			if b != 0xff {
-				allFF = false
-				break
-			}
-		}
-		if allFF {
-			info.ActiveFlashSize = 0x200000
-		}
+	if len(data) == 0x400000 && !slices.ContainsFunc(data[0x200000:], func(b byte) bool { return b != 0xff }) {
+		info.ActiveFlashSize = 0x200000
 	}
 
 	// Verify checksums for Managed Full / Update images.
@@ -238,7 +219,7 @@ func Inspect(data []byte, path string) (ImageInfo, error) {
 		info.MAC = bytes.Clone(data[ConfigMACOffset : ConfigMACOffset+6])
 		info.WebDumbMode = [2]byte{data[ConfigWebDumbOffset], data[ConfigWebDumbOffset+1]}
 		if len(data) >= ConfigUserIPOffset+4 &&
-			binary.BigEndian.Uint32(data[ConfigUserOffset:ConfigUserOffset+4]) == 0x23792379 &&
+			binary.BigEndian.Uint32(data[ConfigUserOffset:ConfigUserOffset+4]) == ConfigMagic &&
 			data[ConfigUserIPOffset] != 0x00 && data[ConfigUserIPOffset] != 0xFF {
 			info.IP = net.IPv4(
 				data[ConfigUserIPOffset],
@@ -343,17 +324,10 @@ func calcPayloadSum(data []byte, kind ImageKind, headerLength uint32) (uint32, e
 		return 0, fmt.Errorf("payload block 3 out of bounds (offset=0x%x, len=0x%x, size=0x%x)", b3Off, b3Len, len(data))
 	}
 
-	var sum uint32
-	for _, b := range data[b1Off : b1Off+PayloadBlock1Length] {
-		sum += uint32(b)
-	}
-	for _, b := range data[b2Off : b2Off+PayloadBlock2Length] {
-		sum += uint32(b)
-	}
+	sum := sum8(data[b1Off : b1Off+PayloadBlock1Length])
+	sum += sum8(data[b2Off : b2Off+PayloadBlock2Length])
 	sum += 0xff * HeaderLength
-	for _, b := range data[b3Off+HeaderLength : b3Off+HeaderLength+b3Len] {
-		sum += uint32(b)
-	}
+	sum += sum8(data[b3Off+HeaderLength : b3Off+HeaderLength+b3Len])
 	return sum, nil
 }
 
@@ -393,10 +367,7 @@ func ExpandUpdateToFull(update []byte) ([]byte, ImageInfo, error) {
 		return nil, info, errors.New("image is not a standalone update image")
 	}
 
-	full := make([]byte, 0x200000)
-	for i := range full {
-		full[i] = 0xFF
-	}
+	full := bytes.Repeat([]byte{0xFF}, 0x200000)
 	binary.LittleEndian.PutUint16(full[0:2], 0x4000)
 
 	// Synthesize minimal vector forwarding stubs at CODE 0x0000..0x002B (Flash 0x000002..0x00002D)

@@ -118,7 +118,7 @@ func tagOf(b []byte) int {
 }
 
 func lookup(a *ASIC, mac [6]byte, vid uint16) (int, uint8) {
-	k := EncodeL2Unicast(mac, vid, 0, false, false, 0)
+	k := EncodeL2Unicast(mac, vid, 0, false, 0)
 	i := a.findL2(k[0], k[1])
 	if i < 0 {
 		return -1, 0
@@ -259,9 +259,9 @@ func TestSwitchLearnStationMoveAndUnicast(t *testing.T) {
 
 	// Static entries are never overwritten, nor counted.
 	idx := a.freeL2Slot()
-	a.putL2(idx, EncodeL2Unicast(macD, 1, 5, true, false, 7))
+	a.putL2(idx, EncodeL2Unicast(macD, 1, 5, true, 7))
 	sw.Ingress(6, eth(bcast, macD, -1, 0x0806))
-	if a.L2Table[idx] != EncodeL2Unicast(macD, 1, 5, true, false, 7) {
+	if a.L2Table[idx] != EncodeL2Unicast(macD, 1, 5, true, 7) {
 		t.Fatalf("static entry rewritten: %08X", a.L2Table[idx])
 	}
 	if got := egressMask(sw.Ingress(2, eth(macD, macB, -1, 0x0800))); got != 0x020 {
@@ -385,7 +385,7 @@ func TestSwitchSTP(t *testing.T) {
 		if got := egressMask(sw.Ingress(2, eth(bcast, macB, -1, 0x0806))); got != 0x3F9 {
 			t.Fatalf("state %d: flood = 0x%03X, want 0x3F9 (no blocked port)", st, got)
 		}
-		a.putL2(a.freeL2Slot(), EncodeL2Unicast(macD, 1, 1, true, false, 7))
+		a.putL2(a.freeL2Slot(), EncodeL2Unicast(macD, 1, 1, true, 7))
 		if out := sw.Ingress(2, eth(macD, macB, -1, 0x0800)); out != nil {
 			t.Fatalf("state %d: unicast egressed a blocked port: %v", st, out)
 		}
@@ -418,17 +418,17 @@ func TestSwitchRMA(t *testing.T) {
 		want  uint16
 		trap  bool
 	}{
-		{"BPDU trapped in STP mode", map[uint16]uint32{0x4ECC: 0x1F, 0x4F1C: 7}, rma(0x00), 0x0026, -1, cpuMask, true},
-		{"trapped BPDU keeps its tag", map[uint16]uint32{0x4ECC: 0x1F}, rma(0x00), 0x0026, 0x0001, cpuMask, true},
+		{"BPDU trapped in STP mode", map[uint16]uint32{RegRMACtrl00: 0x1F, RegRMACfg: 7}, rma(0x00), 0x0026, -1, cpuMask, true},
+		{"trapped BPDU keeps its tag", map[uint16]uint32{RegRMACtrl00: 0x1F}, rma(0x00), 0x0026, 0x0001, cpuMask, true},
 		{"BPDU floods with RMA0 forward", nil, rma(0x00), 0x0026, -1, 0x3FD, false},
-		{"0E dropped", map[uint16]uint32{0x4EE8: 0x20}, rma(0x0E), 0x88CC, -1, 0, false},
-		{"03 forwarded excluding CPU", map[uint16]uint32{0x4ED8: 0x30}, rma(0x03), 0x888E, -1, 0x1FD, false},
-		{"05 shares RMA_OP_CTRL_04", map[uint16]uint32{0x4EDC: 0x10}, rma(0x05), 0x0026, -1, cpuMask, true},
-		{"LLDP_EN uses the LLDP register", map[uint16]uint32{0x4EE8: 0x20, 0x4F1C: 8, 0x4F18: 0x10}, rma(0x0E), 0x88CC, -1, cpuMask, true},
-		{"LACP trapped by ACL rule 58 over RMA2", map[uint16]uint32{0x4ED4: 0x20}, rma(0x02), 0x8809, -1, cpuMask, true},
-		{"LACP follows RMA2 without rule 58", map[uint16]uint32{0x4930: 0, 0x4ED4: 0x20}, rma(0x02), 0x8809, -1, 0, false},
-		{"LACP floods without rule 58 or RMA2", map[uint16]uint32{0x4930: 0}, rma(0x02), 0x8809, -1, 0x3FD, false},
-		{"CDP trapped", map[uint16]uint32{0x4F10: 0x10}, [6]byte{0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCC}, 0x0026, -1, cpuMask, true},
+		{"0E dropped", map[uint16]uint32{RegRMACtrl00 + 4*7: 0x20}, rma(0x0E), 0x88CC, -1, 0, false},
+		{"03 forwarded excluding CPU", map[uint16]uint32{RegRMACtrl00 + 4*3: 0x30}, rma(0x03), 0x888E, -1, 0x1FD, false},
+		{"05 shares RMA_OP_CTRL_04", map[uint16]uint32{RegRMACtrl00 + 4*4: 0x10}, rma(0x05), 0x0026, -1, cpuMask, true},
+		{"LLDP_EN uses the LLDP register", map[uint16]uint32{RegRMACtrl00 + 4*7: 0x20, RegRMACfg: 8, RegRMACtrlLLDP: 0x10}, rma(0x0E), 0x88CC, -1, cpuMask, true},
+		{"LACP trapped by ACL rule 58 over RMA2", map[uint16]uint32{RegRMACtrl00 + 4*2: 0x20}, rma(0x02), 0x8809, -1, cpuMask, true},
+		{"LACP follows RMA2 without rule 58", map[uint16]uint32{RegACLActCtrl + 4*aclRuleLACP: 0, RegRMACtrl00 + 4*2: 0x20}, rma(0x02), 0x8809, -1, 0, false},
+		{"LACP floods without rule 58 or RMA2", map[uint16]uint32{RegACLActCtrl + 4*aclRuleLACP: 0}, rma(0x02), 0x8809, -1, 0x3FD, false},
+		{"CDP trapped", map[uint16]uint32{RegRMACtrlCDP: 0x10}, [6]byte{0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCC}, 0x0026, -1, cpuMask, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -581,7 +581,7 @@ func TestSwitchAging(t *testing.T) {
 	a.Regs[RegL2PortAgeCtrl] = 1 << 2 // DIS_AGE on port 2
 	sw.Ingress(1, eth(bcast, macA, -1, 0x0806))
 	sw.Ingress(2, eth(bcast, macB, -1, 0x0806))
-	static := EncodeL2Unicast(macD, 1, 3, true, false, 0)
+	static := EncodeL2Unicast(macD, 1, 3, true, 0)
 	sIdx := a.freeL2Slot()
 	a.putL2(sIdx, static)
 	age := func(mac [6]byte) uint32 {
@@ -664,8 +664,8 @@ func TestSwitchL2Counters(t *testing.T) {
 	a.Regs[RegL2AgeCtrl] = 0
 
 	// Firmware table writes count too; static ones don't.
-	writeL2(t, a, 0, EncodeL2Unicast(macD, 1, 2, false, false, 7))
-	sIdx := writeL2(t, a, 0, EncodeL2Unicast(macSw, 1, 2, true, false, 7))
+	writeL2(t, a, 0, EncodeL2Unicast(macD, 1, 2, false, 7))
+	sIdx := writeL2(t, a, 0, EncodeL2Unicast(macSw, 1, 2, true, 7))
 	wantLearnCounts(t, a, map[uint16]uint32{1: 1, 2: 2})
 	if a.highestL2Idx < int(sIdx) {
 		t.Fatalf("highestL2Idx = %d below written entry %d", a.highestL2Idx, sIdx)
@@ -686,7 +686,7 @@ func TestSwitchL2Counters(t *testing.T) {
 	// Flush by VID only touches that VLAN.
 	a.Regs[RegL2FlushMode] = 1
 	a.Regs[RegL2FlushXID] = 7
-	writeL2(t, a, 0, EncodeL2Unicast(macD, 7, 1, false, false, 7))
+	writeL2(t, a, 0, EncodeL2Unicast(macD, 7, 1, false, 7))
 	a.WriteReg(RegL2FlushCtrl, 0x10000|1<<1)
 	if i, _ := lookup(a, macD, 7); i >= 0 {
 		t.Fatalf("VID 7 entry survived a VID 7 flush")
@@ -719,7 +719,7 @@ func TestSwitchLearnLimit(t *testing.T) {
 		// SRAM full: CAM is never allocated.
 		for i := range a.L2Table {
 			if !a.isL2EntryValid(i) {
-				a.putL2(i, EncodeL2Unicast([6]byte{0x02, 0x10, 0, 0, byte(i >> 8), byte(i)}, 1, 5, true, false, 7))
+				a.putL2(i, EncodeL2Unicast([6]byte{0x02, 0x10, 0, 0, byte(i >> 8), byte(i)}, 1, 5, true, 7))
 			}
 		}
 		out = sw.Ingress(2, eth(bcast, macC, -1, 0x0806))
@@ -850,6 +850,11 @@ func TestSwitchLAG(t *testing.T) {
 	if _, p := lookup(a, macB, 1); p != 1 {
 		t.Fatalf("B learned on port %d, want member port 1", p)
 	}
+	sw.Ingress(2, eth(bcast, macB, -1, 0x0806))
+	if _, p := lookup(a, macB, 1); p != 1 {
+		t.Fatalf("B moved to port %d within the trunk, want it kept on port 1", p)
+	}
+	wantLearnCounts(t, a, map[uint16]uint32{1: 1, 4: 1})
 	if out := sw.Ingress(2, eth(macB, macC, -1, 0x0800)); out != nil {
 		t.Fatalf("unicast between members of one LAG egressed: %v", out)
 	}
@@ -879,6 +884,10 @@ func TestSwitchLAG(t *testing.T) {
 	if got := egressMask(sw.CPUTX(eth(rma(0x02), macSw, -1, 0x8809), CPUTag{PortMask: lag}, true)); got != lag {
 		t.Fatalf("ALLOW=0 CPU TX = 0x%03X, want both members", got)
 	}
+	sw.Ingress(4, eth(bcast, macB, -1, 0x0806))
+	if _, p := lookup(a, macB, 1); p != 4 {
+		t.Fatalf("B on port %d after moving off the trunk, want 4", p)
+	}
 }
 
 func TestSwitchLAGUnevenVLAN(t *testing.T) {
@@ -891,22 +900,6 @@ func TestSwitchLAGUnevenVLAN(t *testing.T) {
 		if got := egressMask(sw.Ingress(4, eth(bcast, src, 5, 0x0806))); got != 1<<1|cpuMask {
 			t.Fatalf("VLAN 5 flood = 0x%03X, want member port 1 and the CPU only", got)
 		}
-	}
-}
-
-func TestSwitchLAGLearnsPerTrunk(t *testing.T) {
-	sw, a := newVendorSwitch(t, chip8373)
-	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
-	a.Regs[RegTrkHashCtrl] = 0x7E
-	sw.Ingress(1, eth(bcast, macB, -1, 0x0806))
-	sw.Ingress(2, eth(bcast, macB, -1, 0x0806))
-	if _, p := lookup(a, macB, 1); p != 1 {
-		t.Fatalf("B moved to port %d within the trunk, want it kept on port 1", p)
-	}
-	wantLearnCounts(t, a, map[uint16]uint32{1: 1})
-	sw.Ingress(4, eth(bcast, macB, -1, 0x0806))
-	if _, p := lookup(a, macB, 1); p != 4 {
-		t.Fatalf("B on port %d after moving off the trunk, want 4", p)
 	}
 }
 

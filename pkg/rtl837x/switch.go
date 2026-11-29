@@ -68,6 +68,7 @@ var (
 	cdpDA   = []byte{0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCC}
 	csstpDA = []byte{0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCD}
 	bcastDA = []byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	ipv4MC  = []byte{0x01, 0x00, 0x5E} // IPv4-mapped multicast DA prefix
 )
 
 // CPUTag is the 0x8899 protocol-4 tag on CPU TX: 88 99 | 04 | reason | flags | port word, big-endian [K][RP].
@@ -85,6 +86,21 @@ func parseCPUTag(raw []byte) (eth []byte, tag CPUTag, ok bool) {
 	pw := binary.BigEndian.Uint16(raw[18:20])
 	tag = CPUTag{Flags: binary.BigEndian.Uint16(raw[16:18]), PortMask: pw & 0x7FFF, Allow: pw&0x8000 != 0}
 	return append(raw[:12:12], raw[20:]...), tag, true
+}
+
+// formatCPUTaggedFrame inserts a 0x8899 v4 tag (reason 0) after eth's MAC addresses.
+func formatCPUTaggedFrame(eth []byte, flags, portWord uint16) []byte {
+	if len(eth) < 12 {
+		return eth
+	}
+	out := make([]byte, len(eth)+8)
+	copy(out, eth[:12])
+	binary.BigEndian.PutUint16(out[12:14], RTLTagEtherType)
+	out[14] = RTLTagVersion
+	binary.BigEndian.PutUint16(out[16:18], flags)
+	binary.BigEndian.PutUint16(out[18:20], portWord)
+	copy(out[20:], eth[12:])
+	return out
 }
 
 // Egress is one frame leaving the switch on chip port Port. CPUPort frames go to
@@ -146,8 +162,8 @@ func (f *frame) encode(tagged bool, vid uint16) []byte {
 		out = binary.BigEndian.AppendUint16(out, f.tci&0xF000|vid)
 	}
 	out = append(out, f.body...)
-	for len(out) < 60 {
-		out = append(out, 0)
+	if len(out) < 60 {
+		out = append(out, make([]byte, 60-len(out))...)
 	}
 	return out
 }
@@ -363,7 +379,7 @@ func (s *Switch) learn(p uint8, f *frame, vid uint16) bool {
 		return true
 	}
 	a := s.asic
-	rec := EncodeL2Unicast(sa, vid, p, false, false, 7)
+	rec := EncodeL2Unicast(sa, vid, p, false, 7)
 	idx := a.findL2(rec[0], rec[1])
 	if idx >= 0 {
 		old := a.L2Table[idx]
@@ -372,7 +388,7 @@ func (s *Switch) learn(p uint8, f *frame, vid uint16) bool {
 		}
 		if q := l2EntryPort(old); q == p || s.trunkOf(q)>>p&1 != 0 {
 			// Refresh the age; a move within one trunk keeps the entry where it is [assumed].
-			a.putL2(idx, EncodeL2Unicast(sa, vid, q, false, false, 7))
+			a.putL2(idx, EncodeL2Unicast(sa, vid, q, false, 7))
 			return true
 		}
 	} else {
@@ -418,10 +434,12 @@ func (s *Switch) forward(p uint8, f *frame, vid, limit uint16, keep bool) []Egre
 	return s.emit(f, vid, s.lagSelect(p, f, set&elig, elig&allow), p, keep)
 }
 
+func (s *Switch) trunkMembers(g uint16) uint16 { return uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts }
+
 // trunkOf returns the member mask of the trunk group holding p, or 0.
 func (s *Switch) trunkOf(p uint8) uint16 {
 	for g := range uint16(trkGroups) {
-		if m := uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts; m>>p&1 != 0 {
+		if m := s.trunkMembers(g); m>>p&1 != 0 {
 			return m
 		}
 	}
@@ -434,7 +452,7 @@ func (s *Switch) trunkOf(p uint8) uint16 {
 func (s *Switch) lagSelect(p uint8, f *frame, set, cands uint16) uint16 {
 	up := uint16(s.reg(RegLinksSts)) & allPorts
 	for g := range uint16(trkGroups) {
-		m := uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts
+		m := s.trunkMembers(g)
 		switch {
 		case m == 0:
 		case m>>p&1 != 0:
@@ -492,18 +510,20 @@ func (s *Switch) RLDPTick() []Egress {
 	s.rldpTicks = 0
 	s.asic.Regs[RegRLDPLoopedState] = uint32(s.rldpSeen)
 	s.rldpSeen = 0
+	probe := append(bytes.Clone(bcastDA), s.MAC[:]...)
+	probe = append(probe, 0x88, 0x99, rldpProto)
+	probe = binary.BigEndian.AppendUint32(probe, s.reg(RegRLDPMagic0))
+	probe = binary.BigEndian.AppendUint32(probe, s.reg(RegRLDPMagic1))
+	portOff := len(probe)
+	probe = append(probe, make([]byte, 60-portOff)...)
 	var out []Egress
 	up := s.ports() & uint16(s.reg(RegLinksSts))
 	for q := range uint8(CPUPort) {
 		if up>>q&1 == 0 {
 			continue
 		}
-		b := append(bytes.Clone(bcastDA), s.MAC[:]...)
-		b = append(b, 0x88, 0x99, rldpProto)
-		b = binary.BigEndian.AppendUint32(b, s.reg(RegRLDPMagic0))
-		b = binary.BigEndian.AppendUint32(b, s.reg(RegRLDPMagic1))
-		b = append(b, q)
-		b = append(b, make([]byte, 60-len(b))...)
+		b := bytes.Clone(probe)
+		b[portOff] = q
 		out = append(out, Egress{Port: q, SrcPort: CPUPort, Frame: b})
 	}
 	return out
@@ -530,12 +550,18 @@ func (s *Switch) ucastLookup(f *frame, vid uint16) (uint8, bool) {
 	if dst[0]&1 != 0 {
 		return 0, false
 	}
+	k := EncodeL2Unicast(dst, vid, 0, false, 0)
+	rec, ok := s.lookupKind(k[0], k[1], l2Unicast)
+	return l2EntryPort(rec), ok
+}
+
+// lookupKind returns the valid entry keyed (keyA, keyB) if it is of kind want.
+func (s *Switch) lookupKind(keyA, keyB uint32, want l2Kind) ([3]uint32, bool) {
 	a := s.asic
-	k := EncodeL2Unicast(dst, vid, 0, false, false, 0)
-	if i := a.findL2(k[0], k[1]); i >= 0 && l2KindOf(a.L2Table[i]) == l2Unicast {
-		return l2EntryPort(a.L2Table[i]), true
+	if i := a.findL2(keyA, keyB); i >= 0 && l2KindOf(a.L2Table[i]) == want {
+		return a.L2Table[i], true
 	}
-	return 0, false
+	return [3]uint32{}, false
 }
 
 // mcastLookup finds a multicast entry: IPv4 by (SIP 0, DIP) with LUT_IPMC_HASH [SDK][RS], else by (MAC, VID).
@@ -544,19 +570,16 @@ func (s *Switch) mcastLookup(f *frame, vid uint16) (uint16, bool) {
 	if dst[0]&1 == 0 || bytes.Equal(dst[:], bcastDA) {
 		return 0, false
 	}
-	a := s.asic
 	want, keyA, keyB := l2Multicast, uint32(0), uint32(0)
-	ipv4Mapped := f.etype == 0x0800 && len(f.body) >= 22 && bytes.Equal(dst[:3], []byte{0x01, 0x00, 0x5E})
+	ipv4Mapped := f.etype == 0x0800 && len(f.body) >= 22 && bytes.Equal(dst[:3], ipv4MC)
 	if s.reg(RegL2Ctrl)&(1<<3) != 0 && ipv4Mapped {
 		want, keyB = l3Multicast, binary.BigEndian.Uint32(f.body[18:22])&0x0FFFFFFF|1<<28
 	} else {
-		k := EncodeL2Unicast(dst, vid, 0, false, false, 0)
+		k := EncodeL2Unicast(dst, vid, 0, false, 0)
 		keyA, keyB = k[0], k[1]
 	}
-	if i := a.findL2(keyA, keyB); i >= 0 && l2KindOf(a.L2Table[i]) == want {
-		return l2McastMask(a.L2Table[i]), true
-	}
-	return 0, false
+	rec, ok := s.lookupKind(keyA, keyB, want)
+	return l2McastMask(rec), ok
 }
 
 // floodMask picks the unknown-destination flood mask for the frame's class [SDK].
@@ -568,7 +591,7 @@ func (s *Switch) floodMask(f *frame) uint16 {
 		r = RegL2UnknUCFloodMsk
 	case bytes.Equal(dst, bcastDA):
 		r = RegL2BCFloodMsk
-	case f.etype == 0x0800 && bytes.Equal(dst[:3], []byte{0x01, 0x00, 0x5E}):
+	case f.etype == 0x0800 && bytes.Equal(dst[:3], ipv4MC):
 		r = RegIPv4UnknMCFloodMsk
 	case f.etype == 0x86DD && dst[0] == 0x33 && dst[1] == 0x33:
 		r = RegIPv6UnknMCFloodMsk

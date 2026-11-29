@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -38,9 +37,7 @@ type PcapSink struct {
 	closed bool
 	w      *bufio.Writer
 	closer io.Closer
-	errMu  sync.Mutex
-	err    error
-	Drops  atomic.Uint64
+	err    error // set by loop before done closes
 }
 
 // OpenPcap creates a pcapng file at path and starts its background writer goroutine.
@@ -100,8 +97,7 @@ func (p *PcapSink) Record(port uint8, dir PcapDirection, frame []byte) {
 	}
 	select {
 	case p.ch <- pcapRecord{port: port, dir: dir, ts: time.Now(), frame: bytes.Clone(frame)}:
-	default:
-		p.Drops.Add(1)
+	default: // queue full: drop
 	}
 }
 
@@ -117,30 +113,24 @@ func (p *PcapSink) Close() error {
 	}
 	p.mu.Unlock()
 	<-p.done
-	p.errMu.Lock()
-	defer p.errMu.Unlock()
 	return p.err
 }
 
 func (p *PcapSink) loop() {
 	defer close(p.done)
-	var firstErr error
 	for rec := range p.ch {
-		if err := writeEPB(p.w, uint32(rec.port), rec.dir, rec.ts, rec.frame); err != nil && firstErr == nil {
-			firstErr = err
+		if err := writeEPB(p.w, uint32(rec.port), rec.dir, rec.ts, rec.frame); err != nil && p.err == nil {
+			p.err = err
 		}
 	}
-	if err := p.w.Flush(); err != nil && firstErr == nil {
-		firstErr = err
+	if err := p.w.Flush(); err != nil && p.err == nil {
+		p.err = err
 	}
 	if p.closer != nil {
-		if err := p.closer.Close(); err != nil && firstErr == nil {
-			firstErr = err
+		if err := p.closer.Close(); err != nil && p.err == nil {
+			p.err = err
 		}
 	}
-	p.errMu.Lock()
-	p.err = firstErr
-	p.errMu.Unlock()
 }
 
 func writeSHB(w io.Writer) error {
@@ -148,8 +138,7 @@ func writeSHB(w io.Writer) error {
 	binary.LittleEndian.PutUint32(b[0:4], 0x0A0D0D0A)
 	binary.LittleEndian.PutUint32(b[4:8], 28)
 	binary.LittleEndian.PutUint32(b[8:12], 0x1A2B3C4D)
-	binary.LittleEndian.PutUint16(b[12:14], 1)
-	binary.LittleEndian.PutUint16(b[14:16], 0)
+	binary.LittleEndian.PutUint16(b[12:14], 1) // version 1.0
 	binary.LittleEndian.PutUint64(b[16:24], 0xFFFFFFFFFFFFFFFF)
 	binary.LittleEndian.PutUint32(b[24:28], 28)
 	_, err := w.Write(b[:])
@@ -201,19 +190,4 @@ func writeEPB(w io.Writer, ifID uint32, dir PcapDirection, ts time.Time, pkt []b
 	binary.LittleEndian.PutUint32(tail[pad+12:], total) // endofopt at pad+8 stays zero
 	_, err := w.Write(tail[:pad+16])
 	return err
-}
-
-func formatCPUTaggedFrame(eth []byte, flags, portWord uint16) []byte {
-	if len(eth) < 12 {
-		return eth
-	}
-	out := make([]byte, len(eth)+8)
-	copy(out[:12], eth[:12])
-	binary.BigEndian.PutUint16(out[12:14], RTLTagEtherType)
-	out[14] = RTLTagVersion
-	out[15] = 0
-	binary.BigEndian.PutUint16(out[16:18], flags)
-	binary.BigEndian.PutUint16(out[18:20], portWord)
-	copy(out[20:], eth[12:])
-	return out
 }

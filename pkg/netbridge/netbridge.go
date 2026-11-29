@@ -29,9 +29,8 @@ import (
 )
 
 const (
-	nicID                  tcpip.NICID = 1
-	hostMAC                            = "\x02\x00\x5e\x10\x00\xfe"
-	fallbackManagementPort uint8       = 4 // used only if the board has no front port 1
+	nicID   tcpip.NICID = 1
+	hostMAC             = "\x02\x00\x5e\x10\x00\xfe"
 )
 
 // Bridge connects a gVisor user-space TCP/IP stack (ARP + IPv4 + ICMP + TCP)
@@ -57,7 +56,7 @@ type Bridge struct {
 func NewBridge(soc *rtl837x.SoC) (*Bridge, error) {
 	port, ok := soc.Board.ChipPort(1)
 	if !ok {
-		port = fallbackManagementPort
+		return nil, fmt.Errorf("board %q has no front port 1", soc.Board.Name)
 	}
 	return NewBridgeOnPort(soc, port)
 }
@@ -88,7 +87,7 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 
 	initialIP := netip.MustParseAddr("192.168.2.1")
 	if ip4 := soc.Info.IP.To4(); len(ip4) == 4 {
-		initialIP = netip.AddrFrom4([4]byte{ip4[0], ip4[1], ip4[2], ip4[3]})
+		initialIP = netip.AddrFrom4([4]byte(ip4))
 	}
 
 	b := &Bridge{
@@ -103,7 +102,7 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 
 	// Pre-configure the initial switch subnet and the standard HRUI subnets (192.168.2.0/24, 192.168.1.0/24, and 10.10.1.0/24).
 	initBytes := initialIP.As4()
-	b.ensureSubnet([3]byte{initBytes[0], initBytes[1], initBytes[2]})
+	b.ensureSubnet([3]byte(initBytes[:3]))
 	b.ensureSubnet([3]byte{192, 168, 2})
 	b.ensureSubnet([3]byte{192, 168, 1})
 	b.ensureSubnet([3]byte{10, 10, 1})
@@ -119,12 +118,12 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 	b.ctx = ctx
 	b.cancel = cancel
 
-	// Pump frames the engine sends out managementPort -> gVisor RX.
+	// Pump frames the engine sends out the bridge port -> gVisor RX.
 	b.wg.Go(func() {
 		b.rxLoop(ctx)
 	})
 
-	// Pump gVisor TX -> the engine's ingress on managementPort.
+	// Pump gVisor TX -> the engine's ingress on the bridge port.
 	b.wg.Go(func() {
 		b.txLoop(ctx)
 	})
@@ -147,15 +146,12 @@ func (b *Bridge) ensureSubnet(prefix [3]byte) {
 	_ = b.stack.AddProtocolAddress(nicID, protoAddr, stack.AddressProperties{})
 }
 
-// ChipPort returns the physical switchcore port the gVisor host is attached to.
-func (b *Bridge) ChipPort() uint8 { return b.mgmtPort }
-
 func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 	if len(ethFrame) < 14 {
 		return
 	}
 	frame := bytes.Clone(ethFrame)
-	// gVisor is a single untagged host, so every VLAN the management port carries merges onto it.
+	// gVisor is a single untagged host, so every VLAN the bridge port carries merges onto it.
 	if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == 0x8100 {
 		frame = append(frame[:12], frame[16:]...)
 	}
@@ -173,8 +169,8 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 		if len(frame) >= 42 {
 			arpOp := binary.BigEndian.Uint16(frame[20:22])
 			senderMAC := frame[22:28]
-			ip4 := [4]byte{frame[28], frame[29], frame[30], frame[31]}
-			targetIP := [4]byte{frame[38], frame[39], frame[40], frame[41]}
+			ip4 := [4]byte(frame[28:32])
+			targetIP := [4]byte(frame[38:42])
 			if ip4 != [4]byte{0, 0, 0, 0} {
 				b.learnSwitchIP(ip4)
 			}
@@ -185,14 +181,14 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 			if arpOp == 1 && ip4 != [4]byte{0, 0, 0, 0} && targetIP != ip4 && targetIP != hostIP {
 				reply := make([]byte, 42)
 				copy(reply[0:6], senderMAC)
-				copy(reply[6:12], []byte(hostMAC))
+				copy(reply[6:12], hostMAC)
 				binary.BigEndian.PutUint16(reply[12:14], 0x0806)
 				binary.BigEndian.PutUint16(reply[14:16], 1)      // Ethernet
 				binary.BigEndian.PutUint16(reply[16:18], 0x0800) // IPv4
 				reply[18] = 6
 				reply[19] = 4
 				binary.BigEndian.PutUint16(reply[20:22], 2) // ARP Reply
-				copy(reply[22:28], []byte(hostMAC))
+				copy(reply[22:28], hostMAC)
 				copy(reply[28:32], targetIP[:])
 				copy(reply[32:38], senderMAC)
 				copy(reply[38:42], ip4[:])
@@ -201,8 +197,8 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 		}
 	case 0x0800: // IPv4: learn switch's source IPv4 address at offset 14+12 = 26..30
 		if len(frame) >= 34 {
-			ip4 := [4]byte{frame[26], frame[27], frame[28], frame[29]}
-			dstIP := [4]byte{frame[30], frame[31], frame[32], frame[33]}
+			ip4 := [4]byte(frame[26:30])
+			dstIP := [4]byte(frame[30:34])
 			if ip4 != [4]byte{0, 0, 0, 0} {
 				b.learnSwitchIP(ip4)
 			}
@@ -269,6 +265,23 @@ func (b *Bridge) injectInbound(frame []byte) {
 	pkt.DecRef()
 }
 
+// checksum returns the RFC 1071 Internet checksum of bufs seeded with initial; all but the last buf must be even-length.
+func checksum(initial uint32, bufs ...[]byte) uint16 {
+	sum := initial
+	for _, b := range bufs {
+		for ; len(b) >= 2; b = b[2:] {
+			sum += uint32(binary.BigEndian.Uint16(b))
+		}
+		if len(b) == 1 {
+			sum += uint32(b[0]) << 8
+		}
+	}
+	for sum>>16 != 0 {
+		sum = sum&0xFFFF + sum>>16
+	}
+	return ^uint16(sum)
+}
+
 func recomputeIPv4TCPChecksum(eth []byte) {
 	if len(eth) < 34 {
 		return
@@ -282,39 +295,13 @@ func recomputeIPv4TCPChecksum(eth []byte) {
 	if totalLen < ihl || totalLen > len(ip) {
 		totalLen = len(ip)
 	}
-	ip[10] = 0
-	ip[11] = 0
-	var ipSum uint32
-	for i := 0; i+1 < ihl; i += 2 {
-		ipSum += uint32(binary.BigEndian.Uint16(ip[i : i+2]))
-	}
-	for (ipSum >> 16) != 0 {
-		ipSum = (ipSum & 0xFFFF) + (ipSum >> 16)
-	}
-	binary.BigEndian.PutUint16(ip[10:12], ^uint16(ipSum))
+	clear(ip[10:12])
+	binary.BigEndian.PutUint16(ip[10:12], checksum(0, ip[:ihl]))
 
 	if ip[9] == 6 && totalLen >= ihl+20 { // TCP
 		l4 := ip[ihl:totalLen]
-		l4[16] = 0
-		l4[17] = 0
-		var sum uint32
-		sum += uint32(binary.BigEndian.Uint16(ip[12:14]))
-		sum += uint32(binary.BigEndian.Uint16(ip[14:16]))
-		sum += uint32(binary.BigEndian.Uint16(ip[16:18]))
-		sum += uint32(binary.BigEndian.Uint16(ip[18:20]))
-		sum += 6
-		sum += uint32(len(l4))
-		i := 0
-		for ; i+1 < len(l4); i += 2 {
-			sum += uint32(binary.BigEndian.Uint16(l4[i : i+2]))
-		}
-		if i < len(l4) {
-			sum += uint32(l4[i]) << 8
-		}
-		for (sum >> 16) != 0 {
-			sum = (sum & 0xFFFF) + (sum >> 16)
-		}
-		binary.BigEndian.PutUint16(l4[16:18], ^uint16(sum))
+		clear(l4[16:18])
+		binary.BigEndian.PutUint16(l4[16:18], checksum(6+uint32(len(l4)), ip[12:20], l4))
 	}
 }
 
@@ -375,13 +362,10 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 	b.mu.RLock()
 	assignIP := b.switchIP.As4()
 	b.mu.RUnlock()
-	if assignIP == [4]byte{0, 0, 0, 0} {
-		assignIP = [4]byte{192, 168, 2, 1}
-	}
 	if assignIP[3] == 254 || assignIP[3] == 0 {
 		assignIP[3] = 1
 	}
-	b.ensureSubnet([3]byte{assignIP[0], assignIP[1], assignIP[2]})
+	b.ensureSubnet([3]byte(assignIP[:3]))
 	if replyType == 5 {
 		b.learnSwitchIP(assignIP)
 	}
@@ -397,8 +381,8 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 	out := make([]byte, 14+ipLen)
 
 	// Ethernet header: broadcast destination (since switch sets BOOTP broadcast flag 0x8000)
-	copy(out[0:6], []byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
-	copy(out[6:12], []byte(hostMAC))
+	copy(out[0:6], "\xff\xff\xff\xff\xff\xff")
+	copy(out[6:12], hostMAC)
 	binary.BigEndian.PutUint16(out[12:14], 0x0800)
 
 	// IPv4 header
@@ -409,14 +393,7 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 	outIP[9] = 17 // UDP
 	copy(outIP[12:16], serverIP[:])
 	copy(outIP[16:20], []byte{255, 255, 255, 255})
-	var ipSum uint32
-	for i := 0; i < 20; i += 2 {
-		ipSum += uint32(binary.BigEndian.Uint16(outIP[i : i+2]))
-	}
-	for (ipSum >> 16) != 0 {
-		ipSum = (ipSum & 0xFFFF) + (ipSum >> 16)
-	}
-	binary.BigEndian.PutUint16(outIP[10:12], ^uint16(ipSum))
+	binary.BigEndian.PutUint16(outIP[10:12], checksum(0, outIP[:20]))
 
 	// UDP header
 	outUDP := outIP[20:]
@@ -437,30 +414,16 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 	binary.BigEndian.PutUint32(outBOOTP[236:240], 0x63825363)
 
 	// DHCP Options
-	optBuf := outBOOTP[240:240]
-	optBuf = append(optBuf, 53, 1, replyType)
-	optBuf = append(optBuf, 54, 4, serverIP[0], serverIP[1], serverIP[2], serverIP[3])
-	optBuf = append(optBuf, 51, 4, 0x00, 0x01, 0x51, 0x80) // 86400s lease
-	optBuf = append(optBuf, 1, 4, 255, 255, 255, 0)        // Subnet mask
-	optBuf = append(optBuf, 3, 4, routerIP[0], routerIP[1], routerIP[2], routerIP[3])
-	optBuf = append(optBuf, 255)
-	_ = optBuf
+	copy(outBOOTP[240:], []byte{
+		53, 1, replyType,
+		54, 4, serverIP[0], serverIP[1], serverIP[2], serverIP[3],
+		51, 4, 0x00, 0x01, 0x51, 0x80, // 86400s lease
+		1, 4, 255, 255, 255, 0, // Subnet mask
+		3, 4, routerIP[0], routerIP[1], routerIP[2], routerIP[3],
+		255,
+	})
 
-	// Compute UDP checksum
-	var udpSum uint32
-	udpSum += uint32(binary.BigEndian.Uint16(outIP[12:14]))
-	udpSum += uint32(binary.BigEndian.Uint16(outIP[14:16]))
-	udpSum += uint32(binary.BigEndian.Uint16(outIP[16:18]))
-	udpSum += uint32(binary.BigEndian.Uint16(outIP[18:20]))
-	udpSum += 17
-	udpSum += udpLen
-	for i := 0; i+1 < udpLen; i += 2 {
-		udpSum += uint32(binary.BigEndian.Uint16(outUDP[i : i+2]))
-	}
-	for (udpSum >> 16) != 0 {
-		udpSum = (udpSum & 0xFFFF) + (udpSum >> 16)
-	}
-	csum := ^uint16(udpSum)
+	csum := checksum(17+udpLen, outIP[12:20], outUDP[:udpLen])
 	if csum == 0 {
 		csum = 0xFFFF
 	}
@@ -475,7 +438,7 @@ func (b *Bridge) learnSwitchIP(ip4 [4]byte) {
 	curr := b.switchIP
 	b.mu.RUnlock()
 	if curr != addr {
-		b.ensureSubnet([3]byte{ip4[0], ip4[1], ip4[2]})
+		b.ensureSubnet([3]byte(ip4[:3]))
 		b.mu.Lock()
 		b.switchIP = addr
 		b.mu.Unlock()
@@ -502,13 +465,11 @@ func (b *Bridge) txLoop(ctx context.Context) {
 		raw := bytes.Clone(view.AsSlice())
 		view.Release()
 		pkt.DecRef()
-		if len(raw) >= 14 {
-			b.soc.IngressFrame(b.mgmtPort, raw)
-		}
+		b.soc.IngressFrame(b.mgmtPort, raw)
 	}
 }
 
-// rxLoop delivers frames the engine sends out the management port into gVisor's receive path.
+// rxLoop delivers frames the engine sends out the bridge port into gVisor's receive path.
 func (b *Bridge) rxLoop(ctx context.Context) {
 	for {
 		select {
@@ -556,10 +517,8 @@ func (b *Bridge) StartTCPProxy(ctx context.Context, hostAddr string, switchPort 
 	// Stop on either the caller's ctx or Close, so Close never waits on a ctx it doesn't own.
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(b.ctx, cancel)
-	b.wg.Go(func() {
-		<-ctx.Done()
+	context.AfterFunc(ctx, func() {
 		stop()
-		cancel()
 		_ = ln.Close()
 	})
 	b.wg.Go(func() {
@@ -651,29 +610,21 @@ func readAndNormalizeHTTPRequest(r io.Reader) ([]byte, error) {
 	headerEnd := -1
 	contentLen := 0
 
-	for headerEnd < 0 {
+	for headerEnd < 0 || len(raw)-headerEnd < contentLen {
 		n, err := r.Read(buf)
 		if n > 0 {
 			raw = append(raw, buf[:n]...)
-			if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
-				headerEnd = idx + 4
-				contentLen = parseContentLength(raw[:headerEnd])
+			if headerEnd < 0 {
+				if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+					headerEnd = idx + 4
+					contentLen = parseContentLength(raw[:headerEnd])
+				}
 			}
 		}
 		if err != nil {
-			if len(raw) > 0 {
-				break
+			if len(raw) == 0 {
+				return nil, err
 			}
-			return nil, err
-		}
-	}
-
-	for headerEnd >= 0 && len(raw)-headerEnd < contentLen {
-		n, err := r.Read(buf)
-		if n > 0 {
-			raw = append(raw, buf[:n]...)
-		}
-		if err != nil {
 			break
 		}
 	}
@@ -694,6 +645,16 @@ func parseContentLength(hdr []byte) int {
 		}
 	}
 	return 0
+}
+
+// keptHeaders maps lower-cased request header names forwarded to the 8051 httpd to their canonical form.
+var keptHeaders = map[string]string{
+	"host":           "Host",
+	"authorization":  "Authorization",
+	"referer":        "Referer",
+	"cookie":         "Cookie",
+	"content-type":   "Content-Type",
+	"content-length": "Content-Length",
 }
 
 // normalizeHTTPHeaders ensures that:
@@ -720,37 +681,20 @@ func normalizeHTTPHeaders(hdr, body []byte) []byte {
 		}
 		name = strings.TrimSpace(name)
 		val = strings.TrimSpace(val)
-		switch strings.ToLower(name) {
-		case "host":
-			out.WriteString("Host: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
-		case "authorization":
-			out.WriteString("Authorization: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
-		case "referer":
+		canon, keep := keptHeaders[strings.ToLower(name)]
+		if !keep {
+			continue
+		}
+		switch canon {
+		case "Referer":
 			hasReferer = true
-			out.WriteString("Referer: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
-		case "cookie":
+		case "Cookie":
 			if _, after, found := strings.Cut(val, "admin="); found {
 				adminVal, _, _ := strings.Cut(after, ";")
 				val = "admin=" + strings.TrimSpace(adminVal)
 			}
-			out.WriteString("Cookie: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
-		case "content-type":
-			out.WriteString("Content-Type: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
-		case "content-length":
-			out.WriteString("Content-Length: ")
-			out.WriteString(val)
-			out.WriteString("\r\n")
 		}
+		out.WriteString(canon + ": " + val + "\r\n")
 	}
 	// v2.0.1 firmware rejects GET requests (except "/" and "/login.cgi") with HTTP 404 unless
 	// a "Referer: " header is present (setting *(req + 0xC8) = 1). Inject a default Referer when

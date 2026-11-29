@@ -66,27 +66,27 @@ func NewFlashController(rawImage []byte, info firmware.ImageInfo, commonCode *[0
 		fc.OTP[i] = 0xFF
 	}
 
+	fc.UID = firmware.DefaultUIDV1
+	v2 := false
 	switch info.OTPAlgo {
 	case firmware.OTPAlgoV1, firmware.OTPAlgoSirivision:
-		fc.UID = firmware.DefaultUIDV1
-		otpBytes, err := firmware.GenerateOTP(info.OTPAlgo, fc.UID)
-		if err != nil {
-			return nil, err
-		}
-		copy(fc.OTP[:], otpBytes)
 	case firmware.OTPAlgoV2_1, firmware.OTPAlgoV2_2:
 		fc.UID = firmware.DefaultUIDV2
-		otpBytes, err := firmware.GenerateOTP(info.OTPAlgo, fc.UID)
-		if err != nil {
-			return nil, err
-		}
+		v2 = true
+	default:
+		return fc, nil
+	}
+	otpBytes, err := firmware.GenerateOTP(info.OTPAlgo, fc.UID)
+	if err != nil {
+		return nil, err
+	}
+	if v2 {
 		// v100.x/v200.x firmware formats the 32 encrypted bytes as 64 lowercase ASCII hex characters
 		// and compares them against the 64 bytes at offset 0 of the Security Sector (command 0x48).
 		hex.Encode(fc.OTP[:64], otpBytes)
-	default:
-		fc.UID = firmware.DefaultUIDV1
+	} else {
+		copy(fc.OTP[:], otpBytes)
 	}
-
 	return fc, nil
 }
 
@@ -110,14 +110,14 @@ func (fc *FlashController) flashAddr(cpu *mcs51.CPU) uint32 {
 	return (a16 << 16) | (a8 << 8) | a0
 }
 
-func (fc *FlashController) setData32(cpu *mcs51.CPU, b0, b1, b2, b3 byte) {
-	cpu.SetRawSFR(SFR_FLASH_DATA0, b0)
-	cpu.SetRawSFR(SFR_FLASH_DATA8, b1)
-	cpu.SetRawSFR(SFR_FLASH_DATA16, b2)
-	cpu.SetRawSFR(SFR_FLASH_DATA24, b3)
+func (fc *FlashController) setData32(cpu *mcs51.CPU, b [4]byte) {
+	cpu.SetRawSFR(SFR_FLASH_DATA0, b[0])
+	cpu.SetRawSFR(SFR_FLASH_DATA8, b[1])
+	cpu.SetRawSFR(SFR_FLASH_DATA16, b[2])
+	cpu.SetRawSFR(SFR_FLASH_DATA24, b[3])
 }
 
-func (fc *FlashController) getDataBytes(cpu *mcs51.CPU, n int) [4]byte {
+func (fc *FlashController) getDataBytes(cpu *mcs51.CPU) [4]byte {
 	return [4]byte{
 		cpu.RawSFR(SFR_FLASH_DATA0),
 		cpu.RawSFR(SFR_FLASH_DATA8),
@@ -137,11 +137,11 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 	// - TCONF == 0x18: Single-byte command via CMD (0x06 Write Enable)
 	// - TCONF == 0x19: Write Status Register via CMD (0x01)
 	// - TCONF == 0x08: Erase command via CMD (0x20 Sector Erase, 0x44 Security Sector Erase)
-	// - TCONF == 0x09..0x0C or 0x48..0x4A: Write 1..4 bytes via CMD (0x02 Page Program, 0x42 Security Sector Program)
+	// - TCONF == 0x09..0x0C or 0x48..0x4C: Write 1..4 bytes via CMD (0x02 Page Program, 0x42 Security Sector Program)
 	// - TCONF == 0x03 or 0x04: Read 3..4 bytes via CMD_R (0x03/0x0B/0xBB Flash Read, 0x4B UID Read, 0x48 Security Sector Read, 0x9F JEDEC ID)
 	switch {
 	case tconf == 0x11 || (tconf < 0x08 && cmdR == SPICmdReadStatus):
-		fc.setData32(cpu, fc.StatusReg, 0, 0, 0)
+		fc.setData32(cpu, [4]byte{fc.StatusReg})
 
 	case tconf == 0x18 && cmdW == SPICmdWriteEnable:
 		fc.StatusReg |= 0x02 // Set WEL bit
@@ -169,10 +169,10 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 
 	case (tconf >= 0x09 && tconf <= 0x0C) || (tconf >= 0x48 && tconf <= 0x4C):
 		count := int(tconf & 0x07)
-		if count == 0 || count > 4 {
+		if count == 0 {
 			count = 4
 		}
-		in := fc.getDataBytes(cpu, count)
+		in := fc.getDataBytes(cpu)
 		switch cmdW {
 		case SPICmdPageProgram:
 			for i := range count {
@@ -203,8 +203,9 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 			if cpu.RawSFR(SFR_FLASH_DUMMYCYCLES) == 0x0E {
 				shr = 26
 			}
-			u32 := uint32(u64 >> shr)
-			fc.setData32(cpu, byte(u32>>24), byte(u32>>16), byte(u32>>8), byte(u32))
+			var out [4]byte
+			binary.BigEndian.PutUint32(out[:], uint32(u64>>shr))
+			fc.setData32(cpu, out)
 
 		case SPICmdReadSecReg:
 			var out [4]byte
@@ -212,7 +213,7 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 				idx := (int(addr) + i) & 0x3FF
 				out[i] = fc.OTP[idx]
 			}
-			fc.setData32(cpu, out[0], out[1], out[2], out[3])
+			fc.setData32(cpu, out)
 
 		case SPICmdReadJEDECID:
 			// Winbond W25Q16JV (0xEF 0x40 0x15 for 2MB, 0x16 for 4MB, 0x13 for 512KB)
@@ -223,7 +224,7 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 			case 0x400000:
 				capCode = 0x16
 			}
-			fc.setData32(cpu, 0xEF, 0x40, capCode, 0x00)
+			fc.setData32(cpu, [4]byte{0xEF, 0x40, capCode, 0x00})
 
 		default: // SPICmdFastRead (0x0B), SPICmdFastReadDIO (0xBB), SPICmdReadData (0x03)
 			var out [4]byte
@@ -235,7 +236,7 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 					out[i] = 0xFF
 				}
 			}
-			fc.setData32(cpu, out[0], out[1], out[2], out[3])
+			fc.setData32(cpu, out)
 		}
 	}
 }

@@ -58,7 +58,7 @@ func TestL2ReadByAddressCAMAlwaysMisses(t *testing.T) {
 	// Fill the SRAM slots that CAM indexes alias to under a 12-bit mask.
 	for i := uint32(1); i < 64; i++ {
 		mac := [6]byte{0x02, 0, 0, 0, 0, byte(i)}
-		writeL2(t, a, i, EncodeL2Unicast(mac, 1, 2, false, false, 7))
+		writeL2(t, a, i, EncodeL2Unicast(mac, 1, 2, false, 7))
 	}
 	for idx := uint32(4096); idx < 4160; idx++ {
 		out := readL2(a, 1, idx)
@@ -73,7 +73,7 @@ func TestL2ReadByAddressCAMAlwaysMisses(t *testing.T) {
 
 func TestL2EntryFieldIs13Bits(t *testing.T) {
 	a := NewASIC(0)
-	rec := EncodeL2Unicast([6]byte{0x02, 0, 0, 0, 0, 0x05}, 1, 2, false, false, 7)
+	rec := EncodeL2Unicast([6]byte{0x02, 0, 0, 0, 0, 0x05}, 1, 2, false, 7)
 	writeL2(t, a, 5, rec)
 	// Bit 29 lies outside TBL_ADDR (28:16) and must be ignored.
 	out := readL2(a, 1, 0x2000|5)
@@ -85,10 +85,13 @@ func TestL2EntryFieldIs13Bits(t *testing.T) {
 func TestL2WriteToCAMLandsInSRAM(t *testing.T) {
 	a := NewASIC(0)
 	for i, entry := range []uint32{4096, 4159} {
-		rec := EncodeL2Unicast([6]byte{0x02, 0, 0, 0, 0x10, byte(i)}, 1, 2, false, false, 7)
+		rec := EncodeL2Unicast([6]byte{0x02, 0, 0, 0, 0x10, byte(i)}, 1, 2, false, 7)
 		idx := writeL2(t, a, entry, rec)
 		if a.L2Table[idx] != rec {
 			t.Fatalf("CAM write %d: L2Table[%d] = %08X, want %08X", entry, idx, a.L2Table[idx], rec)
+		}
+		if got := a.Regs[RegL2LearnCnt]; got != uint32(i+1) {
+			t.Fatalf("CAM write %d: RegL2LearnCnt = %d, want %d", entry, got, i+1)
 		}
 		if out := readL2(a, 1, entry); out&(1<<12) != 0 {
 			t.Fatalf("CAM index %d readable after write: RegTblData0 = 0x%08X", entry, out)
@@ -101,7 +104,7 @@ func TestL2NextAddressWrapsAtEndOfTable(t *testing.T) {
 	a := NewASIC(0)
 	for _, idx := range []uint32{5, 300} {
 		mac := [6]byte{0x02, 0, 0, 0, byte(idx >> 8), byte(idx)}
-		writeL2(t, a, idx, EncodeL2Unicast(mac, 1, 2, false, false, 7))
+		writeL2(t, a, idx, EncodeL2Unicast(mac, 1, 2, false, 7))
 	}
 	for _, method := range []uint32{2, 3} {
 		var walked []uint32
@@ -135,7 +138,7 @@ func TestL2NextAddressWrapsAtEndOfTable(t *testing.T) {
 // unrelated unicast entry whose word A and low 28 bits of word B happen to coincide.
 func TestFindL2DistinguishesL3MCFromUnicastByKind(t *testing.T) {
 	a := NewASIC(0)
-	uc := EncodeL2Unicast([6]byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}, 1, 2, false, false, 7)
+	uc := EncodeL2Unicast([6]byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}, 1, 2, false, 7)
 	writeL2(t, a, 1, uc)
 
 	mc := [3]uint32{uc[0], uc[1]&0x1FFFFFFF | 1<<28, 0} // same A and low 28 bits of B, bit 28 set (L3MC)

@@ -43,7 +43,6 @@ var (
 	DefaultUIDV2 = [8]byte{0xe6, 0x63, 0x2c, 0x25, 0xa3, 0x44, 0xb3, 0x30}
 
 	v1LoKey       = []byte("59494F4754fff00\x00")
-	v1UpKey       = []byte("59494F4754fff01\x00")
 	sirivisionKey = []byte("abcsr25g25439786")
 	v2Key1        = []byte("S@gi0PneW^#*T1Zb")
 	v2Key2        = []byte("$Fl0R0kmKh1*Jkme")
@@ -56,30 +55,21 @@ func GenerateOTP(algo OTPAlgo, uid [8]byte) ([]byte, error) {
 	case OTPAlgoNone:
 		return nil, nil
 	case OTPAlgoV1:
-		return generateOTPV1WithKey(uid, v1LoKey, false)
+		return generateOTPV1(uid, v1LoKey)
 	case OTPAlgoSirivision:
-		return generateOTPV1WithKey(uid, sirivisionKey, false)
+		return generateOTPV1(uid, sirivisionKey)
 	case OTPAlgoV2_1:
-		return generateOTPV2(uid, v2Key1, 26, true), nil
+		return generateOTPV2(uid, v2Key1, 26), nil
 	case OTPAlgoV2_2:
-		return generateOTPV2(uid, v2Key2, 0, true), nil
+		return generateOTPV2(uid, v2Key2, 0), nil
 	default:
 		return nil, fmt.Errorf("unsupported OTP algorithm: %v", algo)
 	}
 }
 
-// GenerateOTPV1Upper calculates the uppercase variant of OTPAlgoV1 (key 59494F4754fff01\x00).
-func GenerateOTPV1Upper(uid [8]byte) ([]byte, error) {
-	return generateOTPV1WithKey(uid, v1UpKey, true)
-}
-
-func generateOTPV1WithKey(uid [8]byte, key []byte, upper bool) ([]byte, error) {
-	fmtStr := "%08x%08x"
-	if upper {
-		fmtStr = "%08X%08X"
-	}
+func generateOTPV1(uid [8]byte, key []byte) ([]byte, error) {
 	u32 := binary.BigEndian.Uint32(uid[:4])
-	pt := fmt.Appendf(nil, fmtStr, u32, u32)
+	pt := fmt.Appendf(nil, "%08x%08x", u32, u32)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -92,7 +82,7 @@ func generateOTPV1WithKey(uid [8]byte, key []byte, upper bool) ([]byte, error) {
 	return out, nil
 }
 
-func generateOTPV2(uid [8]byte, key []byte, shr uint, obf bool) []byte {
+func generateOTPV2(uid [8]byte, key []byte, shr uint) []byte {
 	const ptLen = 32
 	u64 := binary.BigEndian.Uint64(uid[:])
 	var seed []byte
@@ -110,28 +100,22 @@ func generateOTPV2(uid [8]byte, key []byte, shr uint, obf bool) []byte {
 		n += chunk
 	}
 
-	if obf {
-		buf[0] = '@'
-		buf[3] = '#'
-		buf[7] = 'x'
-		buf[9] = 'N'
-		buf[11] = '?'
-		buf[15] = 'a'
-		buf[17] = '*'
-		buf[20] = ')'
-		buf[24] = 't'
-		buf[26] = 'C'
-		buf[29] = '?'
-		buf[30] = 'P'
-	}
+	buf[0] = '@'
+	buf[3] = '#'
+	buf[7] = 'x'
+	buf[9] = 'N'
+	buf[11] = '?'
+	buf[15] = 'a'
+	buf[17] = '*'
+	buf[20] = ')'
+	buf[24] = 't'
+	buf[26] = 'C'
+	buf[29] = '?'
+	buf[30] = 'P'
 
 	roundKeys := expandKey128(key)
 	for off := 0; off < ptLen; off += 16 {
-		swtgAES128EncryptBlock(buf[off:off+16], &roundKeys, !obf)
-	}
-
-	if !obf {
-		return buf[:ptLen/2]
+		swtgAES128EncryptBlock(buf[off:off+16], &roundKeys)
 	}
 	for i := range ptLen {
 		buf[i] ^= byte(i % 16)
@@ -186,7 +170,7 @@ func xtime(x byte) byte {
 	return (x << 1) ^ (((x >> 7) & 1) * 0x1b)
 }
 
-func swtgAES128EncryptBlock(state []byte, rk *[176]byte, nist bool) {
+func swtgAES128EncryptBlock(state []byte, rk *[176]byte) {
 	addRoundKey := func(round int) {
 		base := round * 16
 		for i := range 16 {
@@ -241,14 +225,10 @@ func swtgAES128EncryptBlock(state []byte, rk *[176]byte, nist bool) {
 		if round == 10 {
 			break
 		}
-		if !nist {
-			manipulate(0x41)
-		}
+		manipulate(0x41)
 		mixColumns()
 		addRoundKey(round)
 	}
 	addRoundKey(10)
-	if !nist {
-		manipulate(0x29)
-	}
+	manipulate(0x29)
 }

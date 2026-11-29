@@ -46,10 +46,7 @@ type NIC struct {
 
 // NewNIC creates and wires a NIC DMA engine to the ASIC register file.
 func NewNIC(asic *ASIC) *NIC {
-	n := &NIC{
-		asic: asic,
-	}
-	return n
+	return &NIC{asic: asic}
 }
 
 // AttachSFRs hooks SFR_NIC_CTRL (0xB7) and the NIC ring registers (0x7844..0x7890).
@@ -148,33 +145,16 @@ func (n *NIC) InjectRXFrame(ethFrame []byte, srcPort byte) {
 	}
 
 	n.rxSeq++
-	taggedLen := len(ethFrame) + 8
-	// Pad to minimum 64-byte Ethernet frame (including 8-byte RTL tag)
-	if taggedLen < 68 {
-		taggedLen = 68
-	}
+	taggedLen := max(len(ethFrame)+8, 68) // minimum 64-byte frame plus the 8-byte tag
 
-	// 8-byte RX ring descriptor: [SS, 0, 0, srcPort, len_lo, len_hi, 0, 0]
-	pkt := make([]byte, 8+taggedLen)
+	// 8-byte RX ring descriptor [SS, 0, 0, srcPort, len_lo, len_hi, 0, 0], then the zero-padded tagged frame.
+	pkt := make([]byte, 8, 8+taggedLen)
 	pkt[0] = n.rxSeq
-	pkt[1] = 0x00
-	pkt[2] = 0x00
 	pkt[3] = srcPort & 0x0F
 	pkt[4] = byte(taggedLen)
 	pkt[5] = byte(taggedLen >> 8)
-	pkt[6] = 0x00
-	pkt[7] = 0x00
-
-	// Copy DstMAC(6) + SrcMAC(6)
-	copy(pkt[8:20], ethFrame[:12])
-	// Insert 8-byte Realtek 0x8899 CPU tag
-	binary.BigEndian.PutUint16(pkt[20:22], RTLTagEtherType)
-	pkt[22] = RTLTagVersion
-	pkt[23] = 0x00 // reason
-	binary.BigEndian.PutUint16(pkt[24:26], 0x0000)
-	binary.BigEndian.PutUint16(pkt[26:28], uint16(srcPort))
-	// Copy rest of Ethernet frame (EtherType + payload)
-	copy(pkt[28:], ethFrame[12:])
+	pkt = append(pkt, formatCPUTaggedFrame(ethFrame, 0, uint16(srcPort))...)
+	pkt = pkt[:8+taggedLen]
 
 	n.rxQueue = append(n.rxQueue, pkt)
 	if len(n.rxQueue) == 1 {
