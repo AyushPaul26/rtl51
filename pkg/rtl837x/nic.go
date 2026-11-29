@@ -2,6 +2,7 @@ package rtl837x
 
 import (
 	"encoding/binary"
+	"slices"
 	"sync"
 
 	"github.com/brennoo/rtl51/pkg/mcs51"
@@ -22,9 +23,18 @@ const (
 	RTLTagEtherType = 0x8899
 	RTLTagVersion   = 0x04
 
-	nicTXSlots      = NICTXRingBytes / 8 // 512 8-byte slots
-	maxRXQueueDepth = 256                // drop incoming frames past this, like a full hardware ring
+	nicTXSlots        = NICTXRingBytes / 8 // 512 8-byte slots
+	maxRXQueueDepth   = 256                // drop incoming frames past this, like a full hardware ring
+	rxControlHeadroom = 32                 // reserved for link-local control traps (BPDUs, LACP) under flood
 )
+
+// isControlFrame reports whether eth is an IEEE 802.1D/802.1w/802.3ad link-local multicast
+// control frame (01:80:C2:00:00:xx, e.g. STP BPDUs and LACP).
+func isControlFrame(eth []byte) bool {
+	return len(eth) >= 6 &&
+		eth[0] == 0x01 && eth[1] == 0x80 && eth[2] == 0xC2 &&
+		eth[3] == 0x00 && eth[4] == 0x00
+}
 
 // NIC emulates the RTL8372/RTL8373 CPU port ring buffer DMA engine and Realtek 0x8899 frame tagger.
 type NIC struct {
@@ -140,7 +150,12 @@ func (n *NIC) InjectRXFrame(ethFrame []byte, srcPort byte) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if len(n.rxQueue) >= maxRXQueueDepth {
+	ctrl := isControlFrame(ethFrame)
+	limit := maxRXQueueDepth - rxControlHeadroom
+	if ctrl {
+		limit = maxRXQueueDepth
+	}
+	if len(n.rxQueue) >= limit {
 		return
 	}
 
@@ -156,9 +171,18 @@ func (n *NIC) InjectRXFrame(ethFrame []byte, srcPort byte) {
 	pkt = append(pkt, formatCPUTaggedFrame(ethFrame, 0, uint16(srcPort))...)
 	pkt = pkt[:8+taggedLen]
 
-	n.rxQueue = append(n.rxQueue, pkt)
-	if len(n.rxQueue) == 1 {
-		n.stageNextRXLocked()
+	if ctrl && len(n.rxQueue) > 1 {
+		// Deliver link-local control frames ahead of queued data floods without disturbing rxQueue[0] in rxRing.
+		pos := 1
+		for pos < len(n.rxQueue) && isControlFrame(n.rxQueue[pos][8:]) {
+			pos++
+		}
+		n.rxQueue = slices.Insert(n.rxQueue, pos, pkt)
+	} else {
+		n.rxQueue = append(n.rxQueue, pkt)
+		if len(n.rxQueue) == 1 {
+			n.stageNextRXLocked()
+		}
 	}
 }
 

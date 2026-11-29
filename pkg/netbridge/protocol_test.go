@@ -307,7 +307,9 @@ func TestFirmwareRSTPBlocksSelfLoop(t *testing.T) {
 	w.postNoWait("/loop.cgi", "func_type=3&interval_time=2&recover_time=10&cmd=loop")
 	p2, p3 := frontChip(t, soc, 2), frontChip(t, soc, 3)
 	stp := func(p uint8) uint32 { return soc.Reg(rtl837x.RegMSTPState) >> (2 * p) & 3 }
-	waitFor(t, 30*time.Second, "STP to settle", func() bool { return stp(p2) == 3 && stp(p3) == 3 })
+	waitFor(t, 30*time.Second, "STP to settle", func() bool {
+		return (soc.Reg(rtl837x.RegRMACtrl00)>>4)&3 == 1 && stp(p2) == 3 && stp(p3) == 3
+	})
 
 	t.Cleanup(ConnectPorts(t.Context(), soc, p2, soc, p3))
 	waitFor(t, 30*time.Second, "a looped port to stop forwarding", func() bool { return stp(p2) != 3 || stp(p3) != 3 })

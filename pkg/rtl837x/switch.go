@@ -371,11 +371,12 @@ func (s *Switch) classify(p uint8, f *frame, filter bool) (uint16, bool) {
 	return vid, true
 }
 
-// learn upserts (SA, VID) -> p with age 7, never over a static entry [RS]. It returns false when the port's
-// learn limit or a full SRAM makes RegL2PortLimitAct drop the frame [RP].
+// learn upserts (SA, VID) -> p with age 7, never over a static entry [RS] and never for the switch's
+// own MAC (so a looped CPU frame can't hijack unicast traffic away from CPUPort). It returns false when
+// the port's learn limit or a full SRAM makes RegL2PortLimitAct drop the frame [RP].
 func (s *Switch) learn(p uint8, f *frame, vid uint16) bool {
 	sa := [6]byte(f.src())
-	if sa[0]&1 != 0 || sa == [6]byte{} {
+	if sa[0]&1 != 0 || sa == [6]byte{} || sa == s.MAC {
 		return true
 	}
 	a := s.asic

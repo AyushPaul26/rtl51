@@ -135,8 +135,9 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 		initialIP = netip.AddrFrom4([4]byte(ip4))
 	}
 	initBytes := initialIP.As4()
-	hMAC := deriveHostMAC(soc.Switch.MAC)
-	hOctet := deriveHostOctet(soc.Switch.MAC, initBytes[3])
+	swMAC := soc.SwitchMAC()
+	hMAC := deriveHostMAC(swMAC)
+	hOctet := deriveHostOctet(swMAC, initBytes[3])
 
 	chanEP := channel.New(512, 1500, tcpip.LinkAddress(hMAC[:]))
 	ethEP := ethernet.New(chanEP)
@@ -214,8 +215,10 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 	// The bridge talks only to its own switch CPU; fall back to acceptFromHost only when
 	// the switch has no known MAC (e.g., synthetic unmanaged test SoCs).
 	cpuMAC, ok := b.soc.CPUMAC()
-	if !ok && b.soc.Switch.MAC != ([6]byte{}) {
-		cpuMAC, ok = b.soc.Switch.MAC, true
+	if !ok {
+		if swMAC := b.soc.SwitchMAC(); swMAC != ([6]byte{}) {
+			cpuMAC, ok = swMAC, true
+		}
 	}
 	if !ok {
 		if b.acceptFromHost(frame) {

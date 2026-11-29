@@ -90,3 +90,25 @@ func TestNICTXResyncs(t *testing.T) {
 		t.Fatalf("after resyncs: sent %d, resyncs %d; want 1, 2", sent, n.TXResyncs())
 	}
 }
+
+func TestNICRXPrioritizesControlFramesUnderFlood(t *testing.T) {
+	n := NewNIC(NewASIC(chip8373))
+	flood := eth(bcast, macA, -1, 0x0806)
+	for range maxRXQueueDepth + 10 {
+		n.InjectRXFrame(flood, 1)
+	}
+	if got := len(n.rxQueue); got != maxRXQueueDepth-rxControlHeadroom {
+		t.Fatalf("data flood rxQueue len = %d, want %d", got, maxRXQueueDepth-rxControlHeadroom)
+	}
+
+	bpdu := eth([6]byte(bpduDA), macSw, -1, 0x0026)
+	n.InjectRXFrame(bpdu, 2)
+	if !bytes.Equal(n.rxRing[8:14], bcast[:]) {
+		t.Fatalf("rxRing[0] dst = %x, want staged flood frame untouched", n.rxRing[8:14])
+	}
+	// Consuming the staged flood frame immediately stages the prioritized BPDU next.
+	n.HandleASICWrite(RegNICRXCmd, 1)
+	if !bytes.Equal(n.rxRing[8:14], bpduDA) {
+		t.Fatalf("next staged dst = %x, want BPDU %x", n.rxRing[8:14], bpduDA)
+	}
+}

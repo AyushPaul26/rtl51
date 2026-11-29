@@ -270,6 +270,21 @@ func TestSwitchLearnStationMoveAndUnicast(t *testing.T) {
 	wantLearnCounts(t, a, map[uint16]uint32{2: 1, 3: 2})
 }
 
+func TestSwitchNeverLearnsOwnMAC(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	sw.MAC = macSw
+
+	// A CPU-sourced frame looping back onto a front port must not learn sw.MAC on that port,
+	// otherwise unicast frames addressed to the switch CPU would be forwarded back out the front port.
+	sw.Ingress(1, eth(bcast, macSw, -1, 0x0806))
+	if idx, p := lookup(a, macSw, 1); idx >= 0 {
+		t.Fatalf("sw.MAC learned on port %d at slot %d", p, idx)
+	}
+	if got := egressMask(sw.Ingress(0, eth(macSw, macA, -1, 0x0800))); got&cpuMask == 0 {
+		t.Fatalf("unicast to sw.MAC egress = 0x%03X, missing CPU port", got)
+	}
+}
+
 func TestSwitchFloodTypeMasks(t *testing.T) {
 	regs := []uint16{RegL2UnknUCFloodMsk, RegL2UnknMCFloodMsk, RegIPv4UnknMCFloodMsk, RegIPv6UnknMCFloodMsk, RegL2BCFloodMsk}
 	cases := []struct {

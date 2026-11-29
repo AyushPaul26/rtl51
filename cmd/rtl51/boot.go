@@ -106,8 +106,9 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		if err != nil {
 			return fmt.Errorf("failed to listen on %s: %w", opts.httpAddr, err)
 		}
+		swMAC := soc.SwitchMAC()
 		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 (mac=%s, port %d/chip %d, chip=0x%08X, otp=%s)\n",
-			ln.Addr(), bridge.SwitchIP(), net.HardwareAddr(soc.Switch.MAC[:]), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
+			ln.Addr(), bridge.SwitchIP(), net.HardwareAddr(swMAC[:]), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
 	}
 
 	// Read stdin lines and forward to emulated UART RX. A blocked Read can't be interrupted,

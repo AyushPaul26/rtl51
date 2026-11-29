@@ -114,6 +114,13 @@ func (s *SoC) Reg(r uint16) uint32 {
 	return s.ASIC.Regs[r]
 }
 
+// SwitchMAC returns the switch's current MAC address, serialised with StepBatch.
+func (s *SoC) SwitchMAC() [6]byte {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.Switch.MAC
+}
+
 // CPUMAC returns the source MAC of the most recent ARP or IPv4 frame the switch CPU transmitted.
 func (s *SoC) CPUMAC() ([6]byte, bool) {
 	v := s.cpuMAC.Load()
@@ -163,6 +170,7 @@ func (s *SoC) handleNICTXFrame(eth []byte, tag CPUTag, hasTag bool) {
 			v = v<<8 | uint64(b)
 		}
 		s.cpuMAC.Store(1<<48 | v) // valid bit, so an all-zero MAC still reads as known
+		s.Switch.MAC = [6]byte(eth[6:12])
 	}
 	if s.pcap != nil {
 		if hasTag {
