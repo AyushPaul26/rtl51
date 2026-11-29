@@ -3,10 +3,17 @@ package rtl837x
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/fnv"
+	"math/bits"
 )
 
 // Forwarding registers (addresses and fields from the RTL8373 SDK register map; facts only).
 const (
+	RegRLDPCtrl           uint16 = 0x106C // bit 0: RLDP_EN
+	RegRLDPTimeCtrl       uint16 = 0x1074 // bits 15:0: check period, ms
+	RegRLDPMagic0         uint16 = 0x1084
+	RegRLDPMagic1         uint16 = 0x1088
+	RegRLDPLoopedState    uint16 = 0x1090 // LOOPED_STATE, 1 bit/port
 	RegACLActCtrl         uint16 = 0x4848 // + 4*rule; bit 5: FWD
 	RegVLANPortAFT        uint16 = 0x4E10 // accepted frame type, 2 bits/port: 0 all, 1 tagged, 2 untagged/priority
 	RegVLANCtrl           uint16 = 0x4E14 // bit 2: CVLAN_FILTER
@@ -17,6 +24,8 @@ const (
 	RegRMACtrlCSSTP       uint16 = 0x4F14
 	RegRMACtrlLLDP        uint16 = 0x4F18
 	RegRMACfg             uint16 = 0x4F1C // bit 3: LLDP_EN
+	RegTrkMbrCtrl         uint16 = 0x4F38 // TRK_MBR_CTRL + 4*group (4 groups), member chip ports
+	RegTrkHashCtrl        uint16 = 0x4F48 // TRK_HASH_CTRL + 4*group, bits 6:0: SPA SMAC DMAC SIP DIP SPORT DPORT
 	RegL2PortLimitAct     uint16 = 0x4F80 // bit 0: over-limit frames are forwarded (RP; the SDK maps 1 to drop)
 	RegPortIsolation      uint16 = 0x50C0 // + 4*port, allowed egress ports
 	RegIGMPPortCtrl       uint16 = 0x52A0 // + 4*port, 2-bit ops: IGMPv1/v2/v3 at 0/2/4, MLDv1/v2 at 6/8
@@ -48,6 +57,10 @@ const (
 	cpuTagKeep  = 1 << 7 // CPU TX flags: KEEP
 	cpuMask     = uint16(1) << CPUPort
 	allPorts    = uint16(0x3FF)
+	frontPorts  = allPorts &^ cpuMask
+
+	trkGroups = 4
+	rldpProto = 0x03 // RLDP protocol byte after EtherType 0x8899 [assumed]
 )
 
 var (
@@ -85,8 +98,11 @@ type Egress struct {
 // Switch is the RTL837x forwarding engine; all forwarding state lives in the ASIC's registers and tables.
 // It reads Regs directly (ReadReg hooks take the NIC lock) and must run serialised with the CPU.
 type Switch struct {
-	asic     *ASIC
-	ageTicks uint32 // AgeTick calls since the last aging pass
+	MAC       [6]byte // switch MAC: RLDP probe SA
+	asic      *ASIC
+	ageTicks  uint32 // AgeTick calls since the last aging pass
+	rldpTicks uint32 // RLDPTick calls since the last probe round
+	rldpSeen  uint16 // ports that received an own probe this period
 }
 
 // NewSwitch creates a forwarding engine over asic's tables and registers.
@@ -167,6 +183,9 @@ func (s *Switch) forwardingMask() uint16 {
 func (s *Switch) Ingress(port uint8, raw []byte) []Egress {
 	f, ok := parseFrame(raw)
 	if !ok || port == CPUPort || s.ports()>>port&1 == 0 {
+		return nil
+	}
+	if s.rldpReceive(port, &f) {
 		return nil
 	}
 	st := s.stpState(port)
@@ -351,8 +370,9 @@ func (s *Switch) learn(p uint8, f *frame, vid uint16) bool {
 		if l2KindOf(old) != l2Unicast || (old[2]>>16)&1 != 0 {
 			return true
 		}
-		if l2EntryPort(old) == p {
-			a.putL2(idx, rec) // refresh the age
+		if q := l2EntryPort(old); q == p || s.trunkOf(q)>>p&1 != 0 {
+			// Refresh the age; a move within one trunk keeps the entry where it is [assumed].
+			a.putL2(idx, EncodeL2Unicast(sa, vid, q, false, false, 7))
 			return true
 		}
 	} else {
@@ -378,21 +398,130 @@ func (s *Switch) forward(p uint8, f *frame, vid, limit uint16, keep bool) []Egre
 		}
 	}
 	members, _ := s.vlan(vid)
-	var set uint16
+	var set, allow uint16 // allow: ports a trunk may swap its copy to
 	if mask, hit := s.mcastLookup(f, vid); hit {
 		set = mask & members // VLAN-scoped, L3MC included [RS measured]
+		allow = set
 	} else if q, hit := s.ucastLookup(f, vid); hit {
 		set = 1 << q // no egress VLAN check for known unicast [RS]; an isolated destination drops below
+		allow = set | members
 	} else {
 		// Unknown destinations, 224.0.0.0/24 included, flood. The CPU joins every flood of a VLAN it is a
 		// member of: vendor flood masks exclude it, yet ARP must reach it [PROBE].
 		set = members&s.floodMask(f) | members&cpuMask
+		allow = set
 	}
-	set &= s.ports() & limit & s.forwardingMask() &^ (1 << p)
+	elig := s.ports() & limit & s.forwardingMask() &^ (1 << p)
 	if p != CPUPort {
-		set &= uint16(s.reg(RegPortIsolation + 4*uint16(p)))
+		elig &= uint16(s.reg(RegPortIsolation + 4*uint16(p)))
 	}
-	return s.emit(f, vid, set, p, keep)
+	return s.emit(f, vid, s.lagSelect(p, f, set&elig, elig&allow), p, keep)
+}
+
+// trunkOf returns the member mask of the trunk group holding p, or 0.
+func (s *Switch) trunkOf(p uint8) uint16 {
+	for g := range uint16(trkGroups) {
+		if m := uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts; m>>p&1 != 0 {
+			return m
+		}
+	}
+	return 0
+}
+
+// lagSelect sends nothing back into the ingress trunk and replaces the copies for each other trunk with
+// one hash-picked member of cands, preferring link-up members [assumed: SDK gives no hash or flood rule].
+// set must be a subset of cands.
+func (s *Switch) lagSelect(p uint8, f *frame, set, cands uint16) uint16 {
+	up := uint16(s.reg(RegLinksSts)) & allPorts
+	for g := range uint16(trkGroups) {
+		m := uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts
+		switch {
+		case m == 0:
+		case m>>p&1 != 0:
+			set &^= m
+		case set&m != 0:
+			c := m & cands
+			if c&up != 0 {
+				c &= up
+			}
+			set = set&^m | nthBit(c, lagHash(p, f, s.reg(RegTrkHashCtrl+4*g))%uint32(bits.OnesCount16(c)))
+		}
+	}
+	return set
+}
+
+// nthBit returns the n-th lowest set bit of m.
+func nthBit(m uint16, n uint32) uint16 {
+	for ; n > 0; n-- {
+		m &= m - 1
+	}
+	return m & -m
+}
+
+// lagHash is FNV-1a over the TRK_HASH_CTRL-selected fields [assumed function; bit order per SDK field list].
+func lagHash(p uint8, f *frame, sel uint32) uint32 {
+	h := fnv.New32a()
+	var sip, dip, sport, dport []byte
+	if l3 := f.body[2:]; f.etype == 0x0800 && len(l3) >= 20 {
+		sip, dip = l3[12:16], l3[16:20]
+		if ihl := int(l3[0]&0x0F) * 4; (l3[9] == 6 || l3[9] == 17) && ihl >= 20 && len(l3) >= ihl+4 {
+			sport, dport = l3[ihl:ihl+2], l3[ihl+2:ihl+4]
+		}
+	}
+	for i, field := range [][]byte{{p}, f.src(), f.dst(), sip, dip, sport, dport} {
+		if sel>>i&1 != 0 {
+			h.Write(field)
+		}
+	}
+	return h.Sum32()
+}
+
+// RLDPTick is one tick of the emulated 1 Hz counter. With RLDP_EN, every check period it publishes the
+// ports that saw an own probe since the last round to LOOPED_STATE and sends an untagged probe out of
+// every link-up front port, regardless of STP and VLAN. Probe: broadcast, SA switch MAC, 0x8899,
+// proto 3, magic, tx port [assumed format].
+func (s *Switch) RLDPTick() []Egress {
+	if s.reg(RegRLDPCtrl)&1 == 0 {
+		s.asic.Regs[RegRLDPLoopedState], s.rldpSeen, s.rldpTicks = 0, 0, 0
+		return nil
+	}
+	period := max(1, (s.reg(RegRLDPTimeCtrl)&0xFFFF+999)/1000)
+	if s.rldpTicks++; s.rldpTicks < period {
+		return nil
+	}
+	s.rldpTicks = 0
+	s.asic.Regs[RegRLDPLoopedState] = uint32(s.rldpSeen)
+	s.rldpSeen = 0
+	var out []Egress
+	up := s.ports() & uint16(s.reg(RegLinksSts))
+	for q := range uint8(CPUPort) {
+		if up>>q&1 == 0 {
+			continue
+		}
+		b := append(bytes.Clone(bcastDA), s.MAC[:]...)
+		b = append(b, 0x88, 0x99, rldpProto)
+		b = binary.BigEndian.AppendUint32(b, s.reg(RegRLDPMagic0))
+		b = binary.BigEndian.AppendUint32(b, s.reg(RegRLDPMagic1))
+		b = append(b, q)
+		b = append(b, make([]byte, 60-len(b))...)
+		out = append(out, Egress{Port: q, SrcPort: CPUPort, Frame: b})
+	}
+	return out
+}
+
+// rldpReceive consumes an own probe (SA switch MAC, matching magic), marking the receive and transmit
+// ports looped.
+func (s *Switch) rldpReceive(p uint8, f *frame) bool {
+	b := f.body
+	if s.reg(RegRLDPCtrl)&1 == 0 || f.tagged || f.etype != RTLTagEtherType || len(b) < 12 || b[2] != rldpProto ||
+		!bytes.Equal(f.src(), s.MAC[:]) ||
+		binary.BigEndian.Uint32(b[3:7]) != s.reg(RegRLDPMagic0) || binary.BigEndian.Uint32(b[7:11]) != s.reg(RegRLDPMagic1) {
+		return false
+	}
+	looped := uint16(1)<<p | (uint16(1)<<(b[11]&0x0F))&frontPorts
+	s.rldpSeen |= looped
+	s.asic.Regs[RegRLDPLoopedState] |= uint32(looped)
+	return true
 }
 
 // ucastLookup finds a known unicast destination (IVL key MAC+VID).

@@ -3,6 +3,7 @@ package rtl837x
 import (
 	"bytes"
 	"encoding/binary"
+	"math/bits"
 	"testing"
 )
 
@@ -830,5 +831,182 @@ func TestParseCPUTag(t *testing.T) {
 	}
 	if _, _, ok := parseCPUTag(lacp); ok {
 		t.Fatalf("untagged frame parsed as tagged")
+	}
+}
+
+func TestSwitchLAG(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
+	a.Regs[RegTrkHashCtrl] = 0x7E
+	const lag = uint16(1<<1 | 1<<2)
+
+	out := sw.Ingress(4, eth(bcast, macA, -1, 0x0806))
+	if got := egressMask(out); bits.OnesCount16(got&lag) != 1 || got&^lag != 0x3FF&^lag&^(1<<4) {
+		t.Fatalf("flood = 0x%03X, want one LAG member plus the other ports", got)
+	}
+	if got := egressMask(sw.Ingress(1, eth(bcast, macB, -1, 0x0806))); got&lag != 0 {
+		t.Fatalf("flood from a member = 0x%03X, went back into the LAG", got)
+	}
+	if _, p := lookup(a, macB, 1); p != 1 {
+		t.Fatalf("B learned on port %d, want member port 1", p)
+	}
+	if out := sw.Ingress(2, eth(macB, macC, -1, 0x0800)); out != nil {
+		t.Fatalf("unicast between members of one LAG egressed: %v", out)
+	}
+
+	var used uint16
+	for i := range byte(32) {
+		f := eth(macB, [6]byte{0x02, 0, 0, 0, 1, i}, -1, 0x0800)
+		got := egressMask(sw.Ingress(4, f))
+		if got != 1<<1 && got != 1<<2 {
+			t.Fatalf("unicast to B = 0x%03X, want one LAG member", got)
+		}
+		if again := egressMask(sw.Ingress(4, f)); again != got {
+			t.Fatalf("hash not deterministic: 0x%03X then 0x%03X", got, again)
+		}
+		used |= got
+	}
+	if used != lag {
+		t.Fatalf("32 SMACs used members 0x%03X, want both", used)
+	}
+
+	a.Regs[RegLinksSts] &^= 1<<1 | 1<<17
+	for i := range byte(16) {
+		if got := egressMask(sw.Ingress(4, eth(macB, [6]byte{0x02, 0, 0, 0, 1, i}, -1, 0x0800))); got != 1<<2 {
+			t.Fatalf("link-down member: unicast to B = 0x%03X, want port 2", got)
+		}
+	}
+	if got := egressMask(sw.CPUTX(eth(rma(0x02), macSw, -1, 0x8809), CPUTag{PortMask: lag}, true)); got != lag {
+		t.Fatalf("ALLOW=0 CPU TX = 0x%03X, want both members", got)
+	}
+}
+
+func TestSwitchLAGUnevenVLAN(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
+	a.Regs[RegTrkHashCtrl] = 0x7E
+	a.VLANTable[5] = 1<<1 | 1<<4 | 1<<9 // port 2 isn't in VLAN 5
+	for i := range byte(32) {
+		src := [6]byte{0x02, 0, 0, 0, 1, i}
+		if got := egressMask(sw.Ingress(4, eth(bcast, src, 5, 0x0806))); got != 1<<1|cpuMask {
+			t.Fatalf("VLAN 5 flood = 0x%03X, want member port 1 and the CPU only", got)
+		}
+	}
+}
+
+func TestSwitchLAGLearnsPerTrunk(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
+	a.Regs[RegTrkHashCtrl] = 0x7E
+	sw.Ingress(1, eth(bcast, macB, -1, 0x0806))
+	sw.Ingress(2, eth(bcast, macB, -1, 0x0806))
+	if _, p := lookup(a, macB, 1); p != 1 {
+		t.Fatalf("B moved to port %d within the trunk, want it kept on port 1", p)
+	}
+	wantLearnCounts(t, a, map[uint16]uint32{1: 1})
+	sw.Ingress(4, eth(bcast, macB, -1, 0x0806))
+	if _, p := lookup(a, macB, 1); p != 4 {
+		t.Fatalf("B on port %d after moving off the trunk, want 4", p)
+	}
+}
+
+func TestSwitchLAGHashSelectors(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
+	const lag = uint16(1<<1 | 1<<2)
+	sw.Ingress(1, eth(bcast, macB, -1, 0x0806))
+	spread := func(sel uint32) (used uint16) {
+		a.Regs[RegTrkHashCtrl] = sel
+		for i := range byte(32) {
+			used |= egressMask(sw.Ingress(4, eth(macB, [6]byte{0x02, 0, 0, 0, 1, i}, -1, 0x0800)))
+		}
+		return used
+	}
+	for _, c := range []struct {
+		sel  uint32
+		want int
+	}{{0, 1}, {1 << 2, 1}, {1 << 1, 2}} {
+		if got := spread(c.sel); got&^lag != 0 || bits.OnesCount16(got) != c.want {
+			t.Fatalf("TRK_HASH_CTRL 0x%02X: 32 SMACs used 0x%03X, want %d member(s)", c.sel, got, c.want)
+		}
+	}
+}
+
+func TestSwitchRLDP(t *testing.T) {
+	sw, a := newVendorSwitch(t, chip8373)
+	sw.MAC = macSw
+	tick := func(n int) (out []Egress) {
+		for range n {
+			out = append(out, sw.RLDPTick()...)
+		}
+		return out
+	}
+	if out := tick(5); out != nil {
+		t.Fatalf("RLDP off sent %v", out)
+	}
+	a.Regs[RegRLDPCtrl] = 0x21
+	a.Regs[RegRLDPTimeCtrl] = 0x07D007D0
+	a.Regs[RegRLDPMagic0], a.Regs[RegRLDPMagic1] = 0xFFFFBBAA, 0xFFFFFFEE
+	a.Regs[RegMSTPState] &^= 3 << 10 // port 5 disabled: probes ignore STP
+
+	if out := tick(1); out != nil {
+		t.Fatalf("probe before the 2 s period: %v", out)
+	}
+	probes := tick(1)
+	if egressMask(probes) != 0x1FF || len(probes[3].Frame) != 60 {
+		t.Fatalf("probes = %v, want one 60-byte probe per front port", probes)
+	}
+	if out := sw.Ingress(5, probes[3].Frame); out != nil {
+		t.Fatalf("own probe forwarded: %v", out)
+	}
+	if got := a.Regs[RegRLDPLoopedState]; got != 1<<3|1<<5 {
+		t.Fatalf("LOOPED_STATE = 0x%03X, want ports 3 and 5", got)
+	}
+	foreign := bytes.Clone(probes[3].Frame)
+	foreign[17] ^= 1
+	if out := sw.Ingress(4, foreign); out == nil || a.Regs[RegRLDPLoopedState] != 1<<3|1<<5 {
+		t.Fatalf("foreign probe consumed or marked a loop: %v, 0x%03X", out, a.Regs[RegRLDPLoopedState])
+	}
+	tick(2)
+	if got := a.Regs[RegRLDPLoopedState]; got != 1<<3|1<<5 {
+		t.Fatalf("LOOPED_STATE after a period = 0x%03X, want it kept", got)
+	}
+	tick(2)
+	if got := a.Regs[RegRLDPLoopedState]; got != 0 {
+		t.Fatalf("LOOPED_STATE after a period without probes = 0x%03X, want 0", got)
+	}
+}
+
+// enableRLDP turns RLDP on with a 1 s period and the magic firmware derives from AA:BB:CC:DD:EE:FF.
+func enableRLDP(a *ASIC) {
+	a.Regs[RegRLDPCtrl] = 0x21
+	a.Regs[RegRLDPTimeCtrl] = 0x03E803E8
+	a.Regs[RegRLDPMagic0], a.Regs[RegRLDPMagic1] = 0xFFFFBBAA, 0xFFFFFFEE
+}
+
+func TestSwitchRLDPLinkDownAndClones(t *testing.T) {
+	swA, a := newVendorSwitch(t, chip8373)
+	swB, b := newVendorSwitch(t, chip8373)
+	swA.MAC, swB.MAC = macSw, macD
+	enableRLDP(a)
+	enableRLDP(b) // a clone: same magic, different MAC
+	a.Regs[RegLinksSts] &^= 1<<7 | 1<<23
+
+	probes := swA.RLDPTick()
+	if got := egressMask(probes); got != 0x17F {
+		t.Fatalf("probes on 0x%03X, want every link-up front port (0x17F)", got)
+	}
+	for _, e := range probes {
+		if [6]byte(e.Frame[6:12]) != macSw || tagOf(e.Frame) != -1 {
+			t.Fatalf("probe on port %d: SA %X, tag %d; want switch MAC, untagged", e.Port, e.Frame[6:12], tagOf(e.Frame))
+		}
+	}
+	// A's probe out of port 3 reaches B's port 1: B forwards it and marks nothing.
+	if out := swB.Ingress(1, egressTo(t, probes, 3).Frame); out == nil {
+		t.Fatalf("clone consumed a foreign probe")
+	}
+	swB.RLDPTick()
+	if got := b.Regs[RegRLDPLoopedState]; got != 0 {
+		t.Fatalf("clone LOOPED_STATE = 0x%03X, want 0", got)
 	}
 }

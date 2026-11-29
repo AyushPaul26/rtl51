@@ -41,31 +41,26 @@ func (s *SoC) Detach(port uint8) {
 	s.setLinkLocked(port, false)
 }
 
-// setLinkLocked updates RegLinksSts (bits 9:0 LINK_STS and 25:16 MAC_LINK_STS [SDK]) and RegLinks/RegLinks89
-// for a front port; the CPU port stays permanently up.
+// setLinkLocked updates RegLinksSts (bits 9:0 LINK_STS and 25:16 MAC_LINK_STS [SDK]), RegLinksDuplex and the
+// port's speed nibble in RegLinks (ports 0-7) or RegLinks89 (ports 8-9); the CPU port stays permanently up.
 func (s *SoC) setLinkLocked(port uint8, up bool) {
 	if port == CPUPort || port >= numChipPorts {
 		return
 	}
 	bit := uint32(1) << port
-	if up {
-		s.ASIC.Regs[RegLinksSts] |= bit | bit<<16
-	} else {
-		s.ASIC.Regs[RegLinksSts] &^= bit | bit<<16
+	reg, shift, speed := RegLinks, 4*uint32(port), uint32(0x5) // 2.5G
+	if port >= 8 {
+		reg, shift, speed = RegLinks89, 4*uint32(port-8), 0x6 // 10G
 	}
-	if port < 8 {
-		if up {
-			s.ASIC.Regs[RegLinks] |= uint32(0b01) << (2 * port)
-		} else {
-			s.ASIC.Regs[RegLinks] &^= uint32(0b11) << (2 * port)
-		}
-		return
-	}
-	shift := 4 * uint32(port-8) // ports 8-9 only; RegLinks89's existing default nibble is 0b0110
+	r := s.ASIC.Regs[:]
+	r[reg] &^= 0xF << shift
 	if up {
-		s.ASIC.Regs[RegLinks89] |= uint32(0b0110) << shift
+		r[RegLinksSts] |= bit | bit<<16
+		r[RegLinksDuplex] |= bit
+		r[reg] |= speed << shift
 	} else {
-		s.ASIC.Regs[RegLinks89] &^= uint32(0b1111) << shift
+		r[RegLinksSts] &^= bit | bit<<16
+		r[RegLinksDuplex] &^= bit
 	}
 }
 
@@ -111,6 +106,13 @@ func (s *SoC) IngressQueueLen(port uint8) int {
 		return 0
 	}
 	return len(s.ingress[port])
+}
+
+// Reg reads an ASIC register, serialised with StepBatch.
+func (s *SoC) Reg(r uint16) uint32 {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.ASIC.Regs[r]
 }
 
 // CPUMAC returns the source MAC of the most recent ARP or IPv4 frame the switch CPU transmitted.

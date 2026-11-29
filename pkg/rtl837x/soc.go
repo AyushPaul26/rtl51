@@ -84,6 +84,9 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 	s.ASIC = NewASIC(chipID)
 	s.NIC = NewNIC(s.ASIC)
 	s.Switch = NewSwitch(s.ASIC)
+	if len(info.MAC) == 6 {
+		s.Switch.MAC = [6]byte(info.MAC)
+	}
 
 	s.ASIC.OnRegRead = s.NIC.HandleASICRead
 	s.ASIC.OnRegWrite = s.NIC.HandleASICWrite
@@ -201,7 +204,7 @@ func (s *SoC) pumpUARTRX() {
 const secCounterShift = 21
 
 // StepBatch drains queued ingress through the forwarding engine, then executes up to n instructions,
-// incrementing the hardware 1-second counter and ticking the engine's aging clock on every boundary.
+// incrementing the hardware 1-second counter and ticking the engine's aging and RLDP clocks on every boundary.
 func (s *SoC) StepBatch(n int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -215,6 +218,7 @@ func (s *SoC) StepBatch(n int) {
 		s.ASIC.Regs[RegSecCounter] += delta
 		for range delta {
 			s.Switch.AgeTick()
+			s.routeEgressLocked(s.Switch.RLDPTick())
 		}
 	}
 }

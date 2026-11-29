@@ -69,6 +69,7 @@ const (
 	RegLinksSts       uint16 = 0x63E8
 	RegLinks          uint16 = 0x63F0
 	RegLinks89        uint16 = 0x63F4
+	RegLinksDuplex    uint16 = 0x63F8 // bit p: full duplex [assumed]; LACP only runs on set ports [PROBE]
 	RegSMICtrl        uint16 = 0x6454
 	RegNICBuffSizeTX  uint16 = 0x7844
 	RegNICRXBuffRX    uint16 = 0x7848
@@ -134,6 +135,7 @@ func (a *ASIC) ResetDefaults(chipID uint32) {
 	a.Regs[RegLinksSts] = 0x03FF03FF
 	a.Regs[RegLinks] = 0x55555555
 	a.Regs[RegLinks89] = 0x00000066
+	a.Regs[RegLinksDuplex] = 0x000003FF
 
 	// Pre-populate Clause 45 PHY registers for ports 0..9:
 	// - dev=1, reg=2/3 and dev=30, reg=2/3 -> 0xC849 ("Not rtl8221b and skip init flow...id = c849")

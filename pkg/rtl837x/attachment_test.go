@@ -34,8 +34,11 @@ func TestAttachDetachLinkState(t *testing.T) {
 		if up(uint(p)) || up(16+uint(p)) {
 			t.Fatalf("port %d link bit still set after Detach: 0x%08X", p, s.ASIC.Regs[RegLinksSts])
 		}
-		if p < 8 && (s.ASIC.Regs[RegLinks]>>(2*p))&3 != 0 {
-			t.Fatalf("port %d RegLinks bits not cleared: 0x%08X", p, s.ASIC.Regs[RegLinks])
+		if p < 8 && (s.ASIC.Regs[RegLinks]>>(4*p))&0xF != 0 {
+			t.Fatalf("port %d RegLinks nibble not cleared: 0x%08X", p, s.ASIC.Regs[RegLinks])
+		}
+		if s.ASIC.Regs[RegLinksDuplex]>>p&1 != 0 {
+			t.Fatalf("port %d duplex bit not cleared: 0x%08X", p, s.ASIC.Regs[RegLinksDuplex])
 		}
 		if p == 8 && s.ASIC.Regs[RegLinks89]&0x0F != 0 {
 			t.Fatalf("port 8 RegLinks89 nibble not cleared: 0x%08X", s.ASIC.Regs[RegLinks89])
@@ -45,8 +48,9 @@ func TestAttachDetachLinkState(t *testing.T) {
 			t.Fatalf("port %d link bit not restored by a second Attach: 0x%08X", p, s.ASIC.Regs[RegLinksSts])
 		}
 	}
-	if (s.ASIC.Regs[RegLinks]>>(2*4))&3 != 1 || s.ASIC.Regs[RegLinks89]&0xFF != 0x66 {
-		t.Fatalf("RegLinks = 0x%08X, RegLinks89 = 0x%08X", s.ASIC.Regs[RegLinks], s.ASIC.Regs[RegLinks89])
+	if s.ASIC.Regs[RegLinks] != 0x55555555 || s.ASIC.Regs[RegLinks89]&0xFF != 0x66 || s.ASIC.Regs[RegLinksDuplex] != 0x3FF {
+		t.Fatalf("RegLinks = 0x%08X, RegLinks89 = 0x%08X, RegLinksDuplex = 0x%08X",
+			s.ASIC.Regs[RegLinks], s.ASIC.Regs[RegLinks89], s.ASIC.Regs[RegLinksDuplex])
 	}
 
 	s.Detach(CPUPort)

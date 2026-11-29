@@ -28,14 +28,16 @@ const (
 
 // NIC emulates the RTL8372/RTL8373 CPU port ring buffer DMA engine and Realtek 0x8899 frame tagger.
 type NIC struct {
-	mu          sync.Mutex
-	asic        *ASIC
-	rxQueue     [][]byte
-	rxRing      [NICRXRingBytes]byte
-	txRing      [NICTXRingBytes]byte
-	txSlot      uint16
-	lastTXStart int
-	rxSeq       byte
+	mu      sync.Mutex
+	asic    *ASIC
+	rxQueue [][]byte
+	rxRing  [NICRXRingBytes]byte
+	txRing  [NICTXRingBytes]byte
+	txSlot  uint16 // consumer: next unsent slot
+	txHead  uint16 // producer: end of the furthest TX DMA write
+	rxSeq   byte
+
+	txResyncs uint64
 
 	// OnTXFrame is invoked whenever the 8051 transmits an Ethernet frame: eth has its 0x8899 CPU tag
 	// already stripped and checksums already offloaded; tag/hasTag are the tag's parsed fields.
@@ -68,15 +70,7 @@ func (n *NIC) AttachSFRs(cpu *mcs51.CPU) {
 
 		if (ringPtr & 0x8000) != 0 {
 			// TX DMA: copy from XDATA[xdataAddr] into txRing[ringOffset]
-			ringOff := int(ringPtr & 0x7FFF)
-			// If this is the 8-byte TX frame header (or full frame), record start offset
-			if ringOff == int(n.txSlot)*8 {
-				n.lastTXStart = ringOff
-			}
-			for i := range byteCount {
-				dst := (ringOff + i) % len(n.txRing)
-				n.txRing[dst] = c.XDATA[xdataAddr+uint16(i)]
-			}
+			n.txDMALocked(int(ringPtr&0x7FFF), c.XDATA[:], xdataAddr, byteCount)
 		} else {
 			// RX DMA: copy from rxRing[ringOffset] into XDATA[xdataAddr]
 			ringOff := int(ringPtr & 0x3FFF)
@@ -123,15 +117,18 @@ func (n *NIC) HandleASICWrite(reg uint16, val uint32) {
 			n.asic.Regs[RegNICRXCmd] = 0
 			n.mu.Unlock()
 		}
-	case RegNICTXCmd: // 0x7850: transmit staged TX packet
+	case RegNICTXCmd: // 0x7850: transmit every packet queued since the last kick
 		if (val & 1) != 0 {
 			n.mu.Lock()
 			n.asic.Regs[RegNICTXCmd] = 0
-			eth, tag, hasTag := n.extractTXFrameLocked()
+			frames := n.drainTXLocked()
 			cb := n.OnTXFrame
 			n.mu.Unlock()
-			if len(eth) > 0 && cb != nil {
-				cb(eth, tag, hasTag)
+			if cb == nil {
+				return
+			}
+			for _, f := range frames {
+				cb(f.eth, f.tag, f.hasTag)
 			}
 		}
 	}
@@ -193,21 +190,62 @@ func (n *NIC) stageNextRXLocked() {
 	copy(n.rxRing[:], n.rxQueue[0])
 }
 
-func (n *NIC) extractTXFrameLocked() (eth []byte, tag CPUTag, hasTag bool) {
-	start := n.lastTXStart
+// txDMALocked copies count bytes of xdata[addr:] into the TX ring at ringOff and advances txHead
+// if the write ends further ahead of txSlot than any earlier one. A write starting behind txSlot
+// (more than half the ring past txHead) can't be a new packet: it counts as a resync and leaves txHead.
+func (n *NIC) txDMALocked(ringOff int, xdata []byte, addr uint16, count int) {
+	for i := range count {
+		n.txRing[(ringOff+i)%len(n.txRing)] = xdata[addr+uint16(i)]
+	}
+	pending := (n.txHead - n.txSlot) % nicTXSlots
+	if start := (uint16(ringOff/8) - n.txSlot) % nicTXSlots; start > pending && start > nicTXSlots/2 {
+		n.txResyncs++
+		return
+	}
+	end := uint16((ringOff+count+7)/8) % nicTXSlots
+	if (end-n.txSlot)%nicTXSlots > pending {
+		n.txHead = end
+	}
+}
+
+// TXResyncs counts TX ring pointer resyncs: bad or overlong descriptors and writes behind txSlot.
+func (n *NIC) TXResyncs() uint64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.txResyncs
+}
+
+type txFrame struct {
+	eth    []byte
+	tag    CPUTag
+	hasTag bool
+}
+
+// drainTXLocked extracts packets from txSlot up to txHead. A bad length resyncs txSlot to txHead.
+func (n *NIC) drainTXLocked() []txFrame {
+	var out []txFrame
+	for n.txSlot != n.txHead {
+		eth, tag, hasTag, ok := n.extractTXFrameLocked()
+		if !ok {
+			n.txSlot = n.txHead
+			n.txResyncs++
+			break
+		}
+		out = append(out, txFrame{eth, tag, hasTag})
+	}
+	return out
+}
+
+func (n *NIC) extractTXFrameLocked() (eth []byte, tag CPUTag, hasTag, ok bool) {
+	start := int(n.txSlot) * 8
 	// 8-byte TX ring descriptor at txRing[start..start+7]: [seq, offloadFlags, 0, 0, len_lo, len_hi, 0, 0]
 	offloadFlags := n.txRing[(start+1)%len(n.txRing)]
 	frameLen := int(n.txRing[(start+4)%len(n.txRing)]) | (int(n.txRing[(start+5)%len(n.txRing)]) << 8)
-	// Advance txSlot past this packet (in 8-byte units, wrapping within the ring's actual slot count)
-	wordsUsed := uint16((frameLen + 8 + 7) / 8)
-	if wordsUsed == 0 {
-		wordsUsed = 1
+	slots := uint16((frameLen + 8 + 7) / 8)
+	if frameLen < 14 || frameLen > 1600 || slots > (n.txHead-n.txSlot)%nicTXSlots {
+		return nil, CPUTag{}, false, false
 	}
-	n.txSlot = (n.txSlot + wordsUsed) % nicTXSlots
-
-	if frameLen < 14 || frameLen > 1600 {
-		return nil, CPUTag{}, false
-	}
+	n.txSlot = (n.txSlot + slots) % nicTXSlots
 	raw := make([]byte, frameLen)
 	for i := range frameLen {
 		raw[i] = n.txRing[(start+8+i)%len(n.txRing)]
@@ -220,7 +258,7 @@ func (n *NIC) extractTXFrameLocked() (eth []byte, tag CPUTag, hasTag bool) {
 	if (offloadFlags & 0x07) != 0 {
 		computeChecksums(eth)
 	}
-	return eth, tag, hasTag
+	return eth, tag, hasTag, true
 }
 
 func computeChecksums(eth []byte) {
