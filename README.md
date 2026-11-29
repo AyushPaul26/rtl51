@@ -100,4 +100,4 @@ The test suite boots the reference firmware images end-to-end and verifies Web U
 
 - **`rtl51` source code** is released under the [MIT License](LICENSE).
 - **Firmware binaries** in [`./firmwares`](firmwares/README.md) are unmodified third-party vendor dumps and web-upgrade images downloaded from the internet. They are **not** my work and are **not** covered by the MIT license — all rights belong to their respective copyright holders, and they are kept solely for emulation testing and research.
-- **Credits**: Builds on foundational RTL837x firmware, flash layout, and OTP (`encuid` / `encuid2`) reverse-engineering work from [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS) and the ServeTheHome community, as well as board port profiles from `logicog/RTLPlayground` (MIT).
+- **Credits**: Builds on foundational RTL837x firmware, register, flash layout, and OTP (`encuid` / `encuid2`) reverse-engineering work from [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS), [JiaY-shi/rtl83xx](https://github.com/JiaY-shi/rtl83xx), and the ServeTheHome community, as well as board port profiles from `logicog/RTLPlayground` (MIT).
