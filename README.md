@@ -66,15 +66,15 @@ Once booted:
 Attach front-panel ports to UDP datagram tunnels (GNS3/QEMU `NIO_UDP` wire format — 1 datagram = 1 raw Ethernet frame, works with Scapy or another `rtl51` instance) and dump every port + the `0x8899`-tagged CPU interface (`cpu9`) to `pcapng`:
 
 ```bash
-# Cable port 2 on Switch A directly to port 2 on Switch B and capture Switch A's fabric
+# Cable port 2 on Switch A to port 2 on Switch B and capture Switch A's fabric
 ./rtl51 boot -http 127.0.0.1:8081 -pcap switch-a.pcapng \
   -port 2=127.0.0.1:10001,peer=127.0.0.1:10002 ./firmwares/SWTG118AS-v2.0.bin
 
-./rtl51 boot -http 127.0.0.1:8082 \
-  -port 2=127.0.0.1:10002,peer=127.0.0.1:10001 ./firmwares/SWTG018AS-A-v2.0.1.bin
+./rtl51 boot -http 127.0.0.1:8082 -mac 02:00:00:00:00:02 \
+  -port 2=127.0.0.1:10002,peer=127.0.0.1:10001 ./firmwares/SWTG118AS-v2.0.bin
 ```
 
-Custom board layouts and management port selection are supported via `-portmap 4,5,6,7,8,3` and `-mgmt-port <N>`.
+Use `-mac <addr>` to assign distinct hardware MACs when booting multiple copies of the same image, and `-portmap 4,5,6,7,8,3` / `-mgmt-port <N>` for custom board layouts.
 
 ## What's Emulated
 
@@ -90,7 +90,8 @@ Seven unmodified vendor images (512 KB unmanaged, 2 MB/4 MB full SPI dumps, and 
 ## Testing
 
 ```bash
-go test -race ./...
+go test ./...
+go test -race -short ./...
 ```
 
 The test suite boots the reference firmware images end-to-end and verifies Web UI endpoints, NVRAM/IP changes, VLANs, STP, LACP, IGMP, RLDP, UDP port tunnels, and `pcapng` output.

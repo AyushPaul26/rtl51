@@ -1,6 +1,7 @@
 package netbridge
 
 import (
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/brennoo/rtl51/pkg/firmware"
+	"github.com/brennoo/rtl51/pkg/rtl837x"
 )
 
 // httpClientTimeout is raised in netbridge_race_test.go, since -race slows the emulated CPU enough to need it.
@@ -16,8 +18,10 @@ var httpClientTimeout = 3 * time.Second
 
 // checkMacFwdTable checks the forwarding table lists gVisor's MAC on a mapped port and that the
 // pages around it render in full.
-func checkMacFwdTable(t *testing.T, w *webClient) {
+func checkMacFwdTable(t *testing.T, w *webClient, hostMAC net.HardwareAddr) {
 	t.Helper()
+	wantColon := strings.ToUpper(hostMAC.String())
+	wantDash := strings.ReplaceAll(wantColon, ":", "-")
 	for _, ep := range []string{"/info.cgi", "/mac.cgi?page=fwd_tbl", "/info.cgi"} {
 		body := w.get(ep)
 		if !strings.Contains(strings.ToLower(body), "</html>") {
@@ -26,8 +30,8 @@ func checkMacFwdTable(t *testing.T, w *webClient) {
 		if ep != "/mac.cgi?page=fwd_tbl" {
 			continue
 		}
-		if up := strings.ToUpper(body); !strings.Contains(up, "02:00:5E:10:00:FE") && !strings.Contains(up, "02-00-5E-10-00-FE") {
-			t.Fatalf("GET %s missing gVisor's learned MAC entry:\n%s", ep, body)
+		if up := strings.ToUpper(body); !strings.Contains(up, wantColon) && !strings.Contains(up, wantDash) {
+			t.Fatalf("GET %s missing gVisor's learned MAC %s:\n%s", ep, wantColon, body)
 		}
 		if strings.Contains(body, "<td></td>") || strings.Contains(body, "<td ></td>") {
 			t.Fatalf("GET %s has empty table cell (unmapped port):\n%s", ep, body)
@@ -80,7 +84,7 @@ func testWebUIOnDump(t *testing.T, dumpPath string) {
 	wg.Wait()
 
 	// Directly over gVisor: the proxy's fixed 10s deadline is too short for the large table under -race.
-	checkMacFwdTable(t, newWebClient(t, bridge, soc.Info.IP.String()))
+	checkMacFwdTable(t, newWebClient(t, bridge, soc.Info.IP.String()), bridge.HostMAC())
 	if strings.Contains(serialLog.String(), "Error in getting pvid") {
 		t.Fatalf("switch logged PVID error during HTTP traffic:\n%s", serialLog.String())
 	}
@@ -100,7 +104,8 @@ func TestSirivisionWebUI(t *testing.T) {
 			t.Fatalf("unexpected %s response: %q", ep, body)
 		}
 	}
-	checkMacFwdTable(t, w)
+	// Directly over gVisor: avoids the proxy's transfer deadline on slower runners or under -race.
+	checkMacFwdTable(t, dialWebClient(t, bridge, bridge.SwitchIP().String()), bridge.HostMAC())
 }
 
 func TestHasivoPoEWebUI(t *testing.T) {
@@ -118,7 +123,7 @@ func TestHasivoPoEWebUI(t *testing.T) {
 			t.Fatalf("unexpected %s response (want %q):\n%s", tc.endpoint, tc.want, body)
 		}
 	}
-	checkMacFwdTable(t, w)
+	checkMacFwdTable(t, w, bridge.HostMAC())
 }
 
 func TestIPCGIChangeAndDHCP(t *testing.T) {
@@ -144,5 +149,141 @@ func TestIPCGIChangeAndDHCP(t *testing.T) {
 	w.post("/ip.cgi", "dhcp_state=1&cmd=ip")
 	if body := w.get("/info.cgi"); !strings.Contains(body, "192.168.1.100") {
 		t.Fatalf("unexpected /info.cgi body after DHCP enable:\n%s", body)
+	}
+}
+
+func TestDeriveHostIdentityDistinct(t *testing.T) {
+	if got := deriveHostMAC([6]byte{}); got != defaultHostMAC {
+		t.Fatalf("deriveHostMAC(zero) = %x, want %x", got, defaultHostMAC)
+	}
+	if got := deriveHostOctet([6]byte{}, 1); got != 254 {
+		t.Fatalf("deriveHostOctet(zero, 1) = %d, want 254", got)
+	}
+
+	seenMAC := make(map[[6]byte]bool)
+	seenOctet := make(map[byte]bool)
+	for i := range 126 {
+		swMAC := [6]byte{0x02, 0x00, 0x00, 0x00, 0x00, byte(i + 1)}
+		hMAC := deriveHostMAC(swMAC)
+		if hMAC[0]&1 != 0 || hMAC[0]&2 == 0 {
+			t.Fatalf("host MAC %x is not locally-administered unicast", hMAC)
+		}
+		if hMAC == swMAC {
+			t.Fatalf("host MAC %x collided with switch MAC", hMAC)
+		}
+		if seenMAC[hMAC] {
+			t.Fatalf("duplicate host MAC %x for sequential switch MAC %x", hMAC, swMAC)
+		}
+		seenMAC[hMAC] = true
+
+		oct := deriveHostOctet(swMAC, 1)
+		if seenOctet[oct] {
+			t.Fatalf("duplicate host octet %d for sequential switch MAC %x", oct, swMAC)
+		}
+		seenOctet[oct] = true
+		if avoid := deriveHostOctet(swMAC, oct); avoid == oct {
+			t.Fatalf("deriveHostOctet failed to avoid switch octet %d", oct)
+		}
+	}
+
+	// Verify the two distinct built-in reference MACs get distinct host identities.
+	macA := [6]byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff}
+	macB := [6]byte{0x1c, 0x2a, 0xa3, 0x2f, 0x02, 0x53}
+	if deriveHostMAC(macA) == deriveHostMAC(macB) {
+		t.Fatal("reference switch MACs collided on hostMAC")
+	}
+	if deriveHostOctet(macA, 34) == deriveHostOctet(macB, 1) {
+		t.Fatal("reference switch MACs collided on hostOctet")
+	}
+}
+
+func TestTwoSwitchesDualWebUISameImage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	rawA, infoA, err := firmware.LoadReadOnly(swtg118)
+	if err != nil {
+		t.Fatalf("LoadReadOnly: %v", err)
+	}
+	macB, _ := net.ParseMAC("02:00:00:00:00:02")
+	rawB, infoB, err := rtl837x.OverrideMAC(rawA, infoA, macB)
+	if err != nil {
+		t.Fatalf("OverrideMAC: %v", err)
+	}
+
+	socA, _ := bootImage(t, rawA, infoA)
+	socB, _ := bootImage(t, rawB, infoB)
+
+	bridgeA, err := NewBridge(socA)
+	if err != nil {
+		t.Fatalf("NewBridge(A): %v", err)
+	}
+	t.Cleanup(bridgeA.Close)
+	bridgeB, err := NewBridge(socB)
+	if err != nil {
+		t.Fatalf("NewBridge(B): %v", err)
+	}
+	t.Cleanup(bridgeB.Close)
+
+	if bridgeA.HostMAC().String() == bridgeB.HostMAC().String() {
+		t.Fatalf("both bridges chose same host MAC %s", bridgeA.HostMAC())
+	}
+	if bridgeA.HostOctet() == bridgeB.HostOctet() {
+		t.Fatalf("both bridges chose same host octet %d", bridgeA.HostOctet())
+	}
+
+	// Cable front port 2 on Switch A directly to front port 2 on Switch B while both share 10.10.1.34.
+	t.Cleanup(ConnectPorts(t.Context(), socA, frontChip(t, socA, 2), socB, frontChip(t, socB, 2)))
+	runCPUs(t, socA, socB)
+
+	wA := newWebClient(t, bridgeA, "10.10.1.34")
+	wB := newWebClient(t, bridgeB, "10.10.1.34")
+
+	// Both Web UIs must remain isolated with zero ARP poisoning even before changing Switch B's IP.
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			body := wA.get("/info.cgi")
+			if !strings.Contains(body, "10.10.1.34") || !strings.Contains(strings.ToUpper(body), "AA:BB:CC:DD:EE:FF") {
+				t.Errorf("Switch A /info.cgi unexpected identity:\n%s", body)
+			}
+		})
+		wg.Go(func() {
+			body := wB.get("/info.cgi")
+			if !strings.Contains(body, "10.10.1.34") || !strings.Contains(strings.ToUpper(body), "02:00:00:00:00:02") {
+				t.Errorf("Switch B /info.cgi unexpected identity:\n%s", body)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestOverrideMACOnUpdateImage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	raw, info, err := firmware.LoadReadOnly("../../firmwares/HRRF_V200.2.5_ZX310S-4T2XH_0422.bin")
+	if err != nil {
+		t.Fatalf("LoadReadOnly: %v", err)
+	}
+	const wantMAC = "02:00:00:00:00:11"
+	mac, _ := net.ParseMAC(wantMAC)
+	patchedRaw, patchedInfo, err := rtl837x.OverrideMAC(raw, info, mac)
+	if err != nil {
+		t.Fatalf("OverrideMAC: %v", err)
+	}
+	soc, _ := bootImage(t, patchedRaw, patchedInfo)
+	bridge, err := NewBridge(soc)
+	if err != nil {
+		t.Fatalf("NewBridge: %v", err)
+	}
+	t.Cleanup(bridge.Close)
+	runCPUs(t, soc)
+
+	w := newWebClient(t, bridge, bridge.SwitchIP().String())
+	body := w.get("/info.cgi")
+	wantUpper := strings.ToUpper(wantMAC)
+	if up := strings.ToUpper(body); !strings.Contains(up, wantUpper) && !strings.Contains(up, strings.ReplaceAll(wantUpper, ":", "-")) {
+		t.Fatalf("/info.cgi missing overridden MAC %s:\n%s", wantUpper, body)
 	}
 }

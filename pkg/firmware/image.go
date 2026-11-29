@@ -233,6 +233,21 @@ func Inspect(data []byte, path string) (ImageInfo, error) {
 	return info, nil
 }
 
+// PatchMAC overwrites the 6-byte switch MAC address at ConfigMACOffset in a full flash image.
+func PatchMAC(data []byte, mac net.HardwareAddr) error {
+	if len(mac) != 6 {
+		return fmt.Errorf("invalid MAC %q: must be 6 bytes", mac)
+	}
+	if mac[0]&1 != 0 || bytes.Equal(mac, make([]byte, 6)) {
+		return fmt.Errorf("invalid MAC %s: must be a non-zero unicast address", mac)
+	}
+	if len(data) < ConfigMACOffset+6 {
+		return fmt.Errorf("image too small (%d bytes) for MAC config at 0x%x", len(data), ConfigMACOffset)
+	}
+	copy(data[ConfigMACOffset:ConfigMACOffset+6], mac)
+	return nil
+}
+
 func detectDefaultIP(data []byte) net.IP {
 	// 1. Search for compiled-in default sys_config struct: magic 0x23792379 followed by dhcp=0x00 and 4-byte IPv4.
 	magic := []byte{0x23, 0x79, 0x23, 0x79, 0x00}

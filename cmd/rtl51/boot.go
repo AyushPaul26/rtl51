@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -105,8 +106,8 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		if err != nil {
 			return fmt.Errorf("failed to listen on %s: %w", opts.httpAddr, err)
 		}
-		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 on port %d/chip %d (chip=0x%08X, otp=%s)\n",
-			ln.Addr(), bridge.SwitchIP(), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
+		fmt.Fprintf(os.Stderr, "[rtl51] Forwarding http://%s -> switch %s:80 (mac=%s, port %d/chip %d, chip=0x%08X, otp=%s)\n",
+			ln.Addr(), bridge.SwitchIP(), net.HardwareAddr(soc.Switch.MAC[:]), mgmtFront, mgmtChip, soc.Info.ExpectedChipID, soc.Info.OTPAlgo)
 	}
 
 	// Read stdin lines and forward to emulated UART RX. A blocked Read can't be interrupted,
@@ -136,8 +137,8 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 	const stepChunk = 25_000
 	const fastBootCycles = 130_000_000
 	for ctx.Err() == nil {
-		fastBoot := soc.CPU.Cycles < fastBootCycles
-		if fastBoot {
+		boost := soc.CPU.Cycles < fastBootCycles || bridge.Busy()
+		if boost {
 			soc.StepBatch(100_000)
 		} else {
 			soc.StepBatch(stepChunk)
@@ -145,7 +146,7 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
 			break
 		}
-		if !fastBoot {
+		if !boost {
 			// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
 			time.Sleep(50 * time.Microsecond)
 		}

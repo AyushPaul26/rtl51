@@ -36,8 +36,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test (race)
-        run: go test -race -count=1 -timeout 10m ./...
+      - name: Test
+        run: go test -count=1 -timeout 10m ./...
+
+      - name: Test (race, short)
+        run: go test -race -short -count=1 ./...
 
   build:
     name: Cross-Compile

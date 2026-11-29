@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/brennoo/rtl51/pkg/rtl837x"
@@ -28,28 +30,81 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
-const (
-	nicID   tcpip.NICID = 1
-	hostMAC             = "\x02\x00\x5e\x10\x00\xfe"
-)
+const nicID tcpip.NICID = 1
+
+var defaultHostMAC = [6]byte{0x02, 0x00, 0x5e, 0x10, 0x00, 0xfe}
+
+// deriveHostMAC picks a deterministic locally-administered unicast MAC for a bridge's gVisor host.
+// Deriving it from the switch's MAC ensures two cabled switches with distinct MACs never flap
+// their management hosts in each other's L2 tables.
+func deriveHostMAC(switchMAC [6]byte) [6]byte {
+	if switchMAC == ([6]byte{}) {
+		return defaultHostMAC
+	}
+	h := fnv.New32a()
+	h.Write(switchMAC[:5])
+	s := h.Sum32()
+	mac := [6]byte{0x02, 0x00, byte(s >> 24), byte(s >> 16), byte(s >> 8), switchMAC[5] ^ 0x55}
+	if mac == switchMAC {
+		mac[5] ^= 0x01
+	}
+	return mac
+}
+
+// deriveHostOctet picks the last IPv4 octet for a bridge's gVisor host on each subnet.
+// Sequential switch MACs map to distinct octets in 128..253 so two cabled switches on the same /24
+// do not collide on a shared management host IP (falling back to 254 if avoid matches).
+func deriveHostOctet(switchMAC [6]byte, avoid byte) byte {
+	if switchMAC == ([6]byte{}) {
+		if avoid == 254 {
+			return 253
+		}
+		return 254
+	}
+	h := fnv.New32a()
+	h.Write(switchMAC[:5])
+	octet := byte(128 + (h.Sum32()+uint32(switchMAC[5]))%126)
+	if octet == avoid {
+		return 254
+	}
+	return octet
+}
 
 // Bridge connects a gVisor user-space TCP/IP stack (ARP + IPv4 + ICMP + TCP)
 // to the emulated RTL837x switch as a host on a front port, via the forwarding engine.
 type Bridge struct {
-	soc      *rtl837x.SoC
-	mgmtPort uint8
-	attach   *rtl837x.Attachment
-	stack    *stack.Stack
-	chanEP   *channel.Endpoint
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	soc       *rtl837x.SoC
+	mgmtPort  uint8
+	hostMAC   [6]byte
+	hostOctet byte
+	attach    *rtl837x.Attachment
+	stack     *stack.Stack
+	chanEP    *channel.Endpoint
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 
 	mu            sync.RWMutex
 	proxyMu       sync.Mutex
+	activeHTTP    atomic.Int32
 	switchIP      netip.Addr
 	activeDialIP  [4]byte
 	configuredSub map[[3]byte]bool
+}
+
+// Busy reports whether the TCP proxy is actively forwarding a request to the switch.
+func (b *Bridge) Busy() bool {
+	return b.activeHTTP.Load() > 0
+}
+
+// HostMAC returns the Ethernet MAC address used by this bridge's gVisor management host.
+func (b *Bridge) HostMAC() net.HardwareAddr {
+	return bytes.Clone(b.hostMAC[:])
+}
+
+// HostOctet returns the last IPv4 octet used by this bridge's gVisor host on configured /24 subnets.
+func (b *Bridge) HostOctet() byte {
+	return b.hostOctet
 }
 
 // NewBridge creates a gVisor L2/L3/L4 network bridge attached to front port 1 of soc's detected board.
@@ -75,7 +130,15 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 		},
 	})
 
-	chanEP := channel.New(512, 1500, tcpip.LinkAddress(hostMAC))
+	initialIP := netip.MustParseAddr("192.168.2.1")
+	if ip4 := soc.Info.IP.To4(); len(ip4) == 4 {
+		initialIP = netip.AddrFrom4([4]byte(ip4))
+	}
+	initBytes := initialIP.As4()
+	hMAC := deriveHostMAC(soc.Switch.MAC)
+	hOctet := deriveHostOctet(soc.Switch.MAC, initBytes[3])
+
+	chanEP := channel.New(512, 1500, tcpip.LinkAddress(hMAC[:]))
 	ethEP := ethernet.New(chanEP)
 	if err := s.CreateNIC(nicID, ethEP); err != nil {
 		return nil, fmt.Errorf("CreateNIC failed: %v", err)
@@ -85,14 +148,11 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 	s.SetPromiscuousMode(nicID, true)
 	s.SetSpoofing(nicID, true)
 
-	initialIP := netip.MustParseAddr("192.168.2.1")
-	if ip4 := soc.Info.IP.To4(); len(ip4) == 4 {
-		initialIP = netip.AddrFrom4([4]byte(ip4))
-	}
-
 	b := &Bridge{
 		soc:           soc,
 		mgmtPort:      chipPort,
+		hostMAC:       hMAC,
+		hostOctet:     hOctet,
 		attach:        soc.Attach(chipPort),
 		stack:         s,
 		chanEP:        chanEP,
@@ -100,12 +160,8 @@ func NewBridgeOnPort(soc *rtl837x.SoC, chipPort uint8) (*Bridge, error) {
 		configuredSub: make(map[[3]byte]bool),
 	}
 
-	// Pre-configure the initial switch subnet and the standard HRUI subnets (192.168.2.0/24, 192.168.1.0/24, and 10.10.1.0/24).
-	initBytes := initialIP.As4()
+	// Configure only this switch's initial subnet; other subnets are added lazily as this switch's CPU uses them.
 	b.ensureSubnet([3]byte(initBytes[:3]))
-	b.ensureSubnet([3]byte{192, 168, 2})
-	b.ensureSubnet([3]byte{192, 168, 1})
-	b.ensureSubnet([3]byte{10, 10, 1})
 
 	s.SetRouteTable([]tcpip.Route{
 		{
@@ -138,7 +194,7 @@ func (b *Bridge) ensureSubnet(prefix [3]byte) {
 		return
 	}
 	b.configuredSub[prefix] = true
-	hostAddr := tcpip.AddrFrom4([4]byte{prefix[0], prefix[1], prefix[2], 254})
+	hostAddr := tcpip.AddrFrom4([4]byte{prefix[0], prefix[1], prefix[2], b.hostOctet})
 	protoAddr := tcpip.ProtocolAddress{
 		Protocol:          ipv4.ProtocolNumber,
 		AddressWithPrefix: tcpip.AddressWithPrefix{Address: hostAddr, PrefixLen: 24},
@@ -155,12 +211,19 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 	if len(frame) >= 18 && binary.BigEndian.Uint16(frame[12:14]) == 0x8100 {
 		frame = append(frame[:12], frame[16:]...)
 	}
-	// The ARP proxy, IP learning, DHCP server and IP rewrite serve only the switch's own CPU.
+	// The bridge talks only to its own switch CPU; fall back to acceptFromHost only when
+	// the switch has no known MAC (e.g., synthetic unmanaged test SoCs).
 	cpuMAC, ok := b.soc.CPUMAC()
-	if !ok || !bytes.Equal(frame[6:12], cpuMAC[:]) {
+	if !ok && b.soc.Switch.MAC != ([6]byte{}) {
+		cpuMAC, ok = b.soc.Switch.MAC, true
+	}
+	if !ok {
 		if b.acceptFromHost(frame) {
 			b.injectInbound(frame)
 		}
+		return
+	}
+	if !bytes.Equal(frame[6:12], cpuMAC[:]) {
 		return
 	}
 	etherType := binary.BigEndian.Uint16(frame[12:14])
@@ -176,19 +239,19 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 			}
 			// If the switch ARPs for a non-host gateway (e.g. .1 after an IP change in ip.cgi),
 			// reply immediately with hostMAC so uIP can transmit across subnets without dropping.
-			// Skip when targetIP is already gVisor's .254 address to avoid duplicate ARP replies.
-			hostIP := [4]byte{ip4[0], ip4[1], ip4[2], 254}
+			// Skip when targetIP is already gVisor's host address to avoid duplicate ARP replies.
+			hostIP := [4]byte{ip4[0], ip4[1], ip4[2], b.hostOctet}
 			if arpOp == 1 && ip4 != [4]byte{0, 0, 0, 0} && targetIP != ip4 && targetIP != hostIP {
 				reply := make([]byte, 42)
 				copy(reply[0:6], senderMAC)
-				copy(reply[6:12], hostMAC)
+				copy(reply[6:12], b.hostMAC[:])
 				binary.BigEndian.PutUint16(reply[12:14], 0x0806)
 				binary.BigEndian.PutUint16(reply[14:16], 1)      // Ethernet
 				binary.BigEndian.PutUint16(reply[16:18], 0x0800) // IPv4
 				reply[18] = 6
 				reply[19] = 4
 				binary.BigEndian.PutUint16(reply[20:22], 2) // ARP Reply
-				copy(reply[22:28], hostMAC)
+				copy(reply[22:28], b.hostMAC[:])
 				copy(reply[28:32], targetIP[:])
 				copy(reply[32:38], senderMAC)
 				copy(reply[38:42], ip4[:])
@@ -214,7 +277,7 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 			b.mu.RUnlock()
 			if frame[23] == 6 && ip4 != [4]byte{0, 0, 0, 0} &&
 				dialIP != [4]byte{0, 0, 0, 0} && ip4 != dialIP &&
-				dstIP == [4]byte{dialIP[0], dialIP[1], dialIP[2], 254} {
+				dstIP == [4]byte{dialIP[0], dialIP[1], dialIP[2], b.hostOctet} {
 				copy(frame[26:30], dialIP[:])
 				recomputeIPv4TCPChecksum(frame)
 			}
@@ -226,16 +289,16 @@ func (b *Bridge) onSwitchTXFrame(ethFrame []byte) {
 // acceptFromHost reports whether a frame from a host other than the switch CPU is addressed to gVisor.
 // The NIC is promiscuous, so without this gVisor would answer ARP and IPv4 for any address.
 func (b *Bridge) acceptFromHost(frame []byte) bool {
+	if frame[0]&1 == 0 && !bytes.Equal(frame[0:6], b.hostMAC[:]) {
+		return false
+	}
 	var dst [4]byte
 	switch binary.BigEndian.Uint16(frame[12:14]) {
 	case 0x0806:
 		if len(frame) < 42 {
 			return false
 		}
-		if binary.BigEndian.Uint16(frame[20:22]) != 1 {
-			return true
-		}
-		if dst = [4]byte(frame[38:42]); dst[3] != 254 {
+		if dst = [4]byte(frame[38:42]); dst[3] != b.hostOctet {
 			return false
 		}
 	case 0x0800:
@@ -246,7 +309,7 @@ func (b *Bridge) acceptFromHost(frame []byte) bool {
 		if dst == [4]byte{255, 255, 255, 255} {
 			return true
 		}
-		if dst[3] != 254 && dst[3] != 255 {
+		if dst[3] != b.hostOctet && dst[3] != 255 {
 			return false
 		}
 	default:
@@ -362,17 +425,17 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 	b.mu.RLock()
 	assignIP := b.switchIP.As4()
 	b.mu.RUnlock()
-	if assignIP[3] == 254 || assignIP[3] == 0 {
+	if assignIP[3] == b.hostOctet || assignIP[3] == 0 {
 		assignIP[3] = 1
 	}
 	b.ensureSubnet([3]byte(assignIP[:3]))
 	if replyType == 5 {
 		b.learnSwitchIP(assignIP)
 	}
-	serverIP := [4]byte{assignIP[0], assignIP[1], assignIP[2], 254}
+	serverIP := [4]byte{assignIP[0], assignIP[1], assignIP[2], b.hostOctet}
 	routerIP := [4]byte{assignIP[0], assignIP[1], assignIP[2], 1}
 	if assignIP[3] == 1 {
-		routerIP[3] = 254
+		routerIP[3] = b.hostOctet
 	}
 
 	const bootpLen = 300
@@ -382,7 +445,7 @@ func (b *Bridge) handleSwitchDHCP(eth []byte) []byte {
 
 	// Ethernet header: broadcast destination (since switch sets BOOTP broadcast flag 0x8000)
 	copy(out[0:6], "\xff\xff\xff\xff\xff\xff")
-	copy(out[6:12], hostMAC)
+	copy(out[6:12], b.hostMAC[:])
 	binary.BigEndian.PutUint16(out[12:14], 0x0800)
 
 	// IPv4 header
@@ -559,6 +622,9 @@ func (b *Bridge) handleProxyConn(ctx context.Context, clientConn net.Conn, switc
 		return
 	}
 
+	b.activeHTTP.Add(1)
+	defer b.activeHTTP.Add(-1)
+
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -583,13 +649,13 @@ func (b *Bridge) handleProxyConn(ctx context.Context, clientConn net.Conn, switc
 	// before httpd can transmit a TCP response on the old IP. Use a short read timeout for POST /ip.cgi
 	// and synthesize a 200 OK if uIP drops the active connection.
 	isIPPost := bytes.HasPrefix(reqBytes, []byte("POST /ip.cgi"))
-	timeout := 10 * time.Second
+	timeout := 30 * time.Second
 	if isIPPost {
 		timeout = 400 * time.Millisecond
 	}
 	transferDeadline := time.Now().Add(timeout)
 	_ = swConn.SetDeadline(transferDeadline)
-	_ = clientConn.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = clientConn.SetDeadline(time.Now().Add(30 * time.Second))
 
 	if _, err := swConn.Write(reqBytes); err != nil {
 		return

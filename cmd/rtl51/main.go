@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 
 	"github.com/brennoo/rtl51/pkg/firmware"
@@ -161,7 +162,9 @@ func cmdOTP(args []string) {
 func cmdBoot(args []string) {
 	fs := flag.NewFlagSet("boot", flag.ExitOnError)
 	var opts bootOptions
+	var macStr string
 	fs.StringVar(&opts.httpAddr, "http", "127.0.0.1:8080", "Host address to forward HTTP traffic into the emulated switch")
+	fs.StringVar(&macStr, "mac", "", "Optional hardware MAC address override in memory (e.g. 02:00:00:00:00:02)")
 	fs.StringVar(&opts.writeFlashPath, "write-flash", "", "Optional output file path to persist in-memory flash modifications on exit")
 	fs.Uint64Var(&opts.maxCycles, "max-cycles", 0, "Optional maximum CPU cycles to execute (0 = run until interrupted)")
 	fs.StringVar(&opts.pcapPath, "pcap", "", "Optional output file path to write per-port pcapng capture")
@@ -177,9 +180,24 @@ func cmdBoot(args []string) {
 		os.Exit(1)
 	}
 
+	var overrideMAC net.HardwareAddr
+	if macStr != "" {
+		var err error
+		overrideMAC, err = net.ParseMAC(macStr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error parsing -mac %q: %v\n", macStr, err)
+			os.Exit(1)
+		}
+	}
+
 	raw, info, err := firmware.LoadReadOnly(fs.Arg(0))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading firmware: %v\n", err)
+		os.Exit(1)
+	}
+	raw, info, err = rtl837x.OverrideMAC(raw, info, overrideMAC)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error applying -mac: %v\n", err)
 		os.Exit(1)
 	}
 

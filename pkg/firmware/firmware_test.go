@@ -1,7 +1,9 @@
 package firmware
 
 import (
+	"bytes"
 	"encoding/hex"
+	"net"
 	"path/filepath"
 	"testing"
 )
@@ -156,5 +158,37 @@ func TestInspectAllFirmwares(t *testing.T) {
 				t.Errorf("IP = %q, want %q", gotIP, tc.wantIP)
 			}
 		})
+	}
+}
+
+func TestPatchMAC(t *testing.T) {
+	raw, info, err := LoadReadOnly(filepath.Join("..", "..", "firmwares", "SWTG118AS-v2.0.bin"))
+	if err != nil {
+		t.Fatalf("LoadReadOnly: %v", err)
+	}
+	img := bytes.Clone(raw)
+
+	wantMAC, _ := net.ParseMAC("02:00:00:00:00:02")
+	if err := PatchMAC(img, wantMAC); err != nil {
+		t.Fatalf("PatchMAC: %v", err)
+	}
+
+	got, err := Inspect(img, info.Path)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if !bytes.Equal(got.MAC, wantMAC) {
+		t.Errorf("MAC = %s, want %s", got.MAC, wantMAC)
+	}
+	if !got.ChecksumValid {
+		t.Error("patching MAC invalidated runtime checksum")
+	}
+
+	// Reject multicast and zero MACs.
+	for _, bad := range []string{"01:00:5e:00:00:01", "ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"} {
+		m, _ := net.ParseMAC(bad)
+		if err := PatchMAC(img, m); err == nil {
+			t.Errorf("PatchMAC(%s) succeeded, want error", bad)
+		}
 	}
 }

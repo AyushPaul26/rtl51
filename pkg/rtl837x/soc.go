@@ -3,7 +3,9 @@ package rtl837x
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 
@@ -260,6 +262,36 @@ func (s *SoC) ReadConfigIP() (ip [4]byte, dhcpPending bool, ok bool) {
 		}
 	}
 	return [4]byte{}, false, false
+}
+
+// OverrideMAC returns an in-memory copy of rawImage with its hardware MAC address at
+// ConfigMACOffset replaced by mac, leaving the input slice unmodified.
+func OverrideMAC(rawImage []byte, info firmware.ImageInfo, mac net.HardwareAddr) ([]byte, firmware.ImageInfo, error) {
+	if len(mac) == 0 {
+		return rawImage, info, nil
+	}
+	if info.Kind == firmware.ImageKindFullUnmanaged {
+		return nil, info, errors.New("MAC override is not supported on unmanaged firmware images")
+	}
+
+	var img []byte
+	var err error
+	if info.Kind == firmware.ImageKindUpdate {
+		img, _, err = firmware.ExpandUpdateToFull(rawImage)
+		if err != nil {
+			return nil, info, err
+		}
+	} else {
+		img = bytes.Clone(rawImage)
+	}
+	if err := firmware.PatchMAC(img, mac); err != nil {
+		return nil, info, err
+	}
+	newInfo, err := firmware.Inspect(img, info.Path)
+	if err != nil {
+		return nil, info, err
+	}
+	return img, newInfo, nil
 }
 
 func validConfigIP(ip [4]byte) bool {
