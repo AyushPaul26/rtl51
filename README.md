@@ -1,72 +1,102 @@
 # rtl51
 
-Pure-Go SoC and network emulator for Realtek RTL8372 / RTL8372N / RTL8373 2.5GbE/10GbE switches running vanilla DW8051 firmware images (HRUI, Horaco, Sodola, Hasivo, Sirivision).
+[![CI](https://github.com/brennoo/rtl51/actions/workflows/ci.yml/badge.svg)](https://github.com/brennoo/rtl51/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/brennoo/rtl51?display_name=tag)](https://github.com/brennoo/rtl51/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`rtl51` executes unmodified SPI NOR flash dumps (`512 KB`, `2 MB`, `4 MB`) as well as standalone web-upgrade `.bin` images, bridging the switch's internal uIP TCP/IP stack to a local TCP port via a userspace gVisor `netstack` NIC.
+Pure-Go SoC & L2 switch emulator for Realtek **RTL8372 / RTL8372N / RTL8373** 2.5GbE/10GbE switches.
 
-## Features
+Boot unmodified vendor DW8051 firmware (HRUI, Horaco, Sodola, Hasivo, Sirivision) on your laptop in ~2 seconds — serial console, Web UI, L2 switching fabric, UDP port tunnels, and Wireshark `pcapng` capture included. Zero root, zero TAP devices, zero hardware.
 
-- **DW8051 Core (`pkg/mcs51`)**: Machine-cycle-accurate 8051 CPU, 32-bank Keil C51 code banking (`PSBANK` / `0xBB` hardware return stack), `MOV Direct, Direct` operand ordering, Timers 0/1/2, and 2-level interrupt priority preemption (`IP`).
-- **RTL837x SoC Peripherals (`pkg/rtl837x`)**:
-  - **SPI Flash & OTP Controller**: Copy-on-write flash emulation (`0x02`, `0x03`, `0x0B`, `0x20`, `0x42`, `0x44`, `0x48`, `0x4B`, `0x9F`, `0xBB`) with automatic Security Sector (`0x48`) calibration for `v1`, `v2-algo1`, `v2-algo2`, and `sirivision` OTP algorithms.
-  - **Switchcore ASIC, SerDes & Clause 45 MDIO**: Emulates indirect VLAN (`4096` entries) and L2 tables, RTL8224 / internal 2.5G PHY registers, and SerDes pages.
-  - **I2C PoE PSE Controller**: Emulates the 4-port IEEE 802.3af/at/bt PSE controller over the RTL8373 hardware I2C master (`0x0418..0x0424`), exposing static representative per-port voltage, current, power, and class telemetry.
-  - **CPU NIC DMA**: Bridges raw Ethernet frames between the 8051 `uIP` driver (`0x7844..0x7890`) and the host.
-- **Userspace Network Bridge (`pkg/netbridge`)**: In-process gVisor TCP/IP stack that auto-learns the switch's IP (`192.168.2.1`, `192.168.1.199`, `10.10.1.34`, etc.) and proxies local HTTP requests into the switch Web UI.
-- **Standalone Update Unpacker (`pkg/firmware`)**: Directly boots vendor web-upgrade `.bin` files (`0x12345678` runtime header) by synthesizing a 2 MB flash layout and interrupt vector stubs in memory.
-
-## Build
-
-```bash
-go build -o rtl51 ./cmd/rtl51
+```
+          firmware.bin (SPI NOR dump or web-upgrade .bin)
+                                 │
+                                 ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  DW8051 CPU (32-bank Keil C51)  ◄────►  SPI NOR Flash + OTP      │
+│        │                  │                                      │
+│      UART            Switchcore ASIC + L2 Forwarding Engine      │
+│        │             (VLAN, STP, LACP, IGMP, RLDP, I2C PoE)      │
+└────────┼──────────────────────┬───────────────────┬──────────────┘
+         ▼                      ▼                   ▼
+  stdin / stdout         gVisor netstack     UDP port tunnels
+   (serial CLI)      http://127.0.0.1:8080   & per-port pcapng
 ```
 
-## Usage
+## Quick Start
 
-### Inspect a Firmware Image
+Grab a prebuilt binary from [Releases](https://github.com/brennoo/rtl51/releases), install via Go, or build from source:
 
 ```bash
+git clone https://github.com/brennoo/rtl51.git && cd rtl51
+go build ./cmd/rtl51
+./rtl51 boot ./firmwares/SWTG118AS-v2.0.bin
+```
+
+Or install just the CLI:
+
+```bash
+go install github.com/brennoo/rtl51/cmd/rtl51@latest
+```
+
+Once booted:
+- **Serial console** is attached to `stdin`/`stdout` (`Ctrl+C` to exit; password shown by `rtl51 inspect`).
+- **Web UI** is forwarded to `http://127.0.0.1:8080` (default credentials: `admin` / `admin`).
+- **Read-only by default**: input images are never modified; pass `-write-flash out.bin` to persist NVRAM/config changes on exit.
+
+## CLI & Lab Recipes
+
+### Inspect, Checksum & SPI OTP
+
+```bash
+# Inspect image layout, chip ID, checksums, OTP algo, default IP/MAC, and serial password
 ./rtl51 inspect ./firmwares/SWTG118AS-v2.0.bin
-```
 
-### Boot a Firmware Image (Serial Console + Web UI)
-
-```bash
-./rtl51 boot -http 127.0.0.1:8080 ./firmwares/SWTG118AS-v2.0.bin
-```
-
-- **Serial Console**: Connected directly to `stdin` / `stdout` (press `Ctrl+C` to exit).
-- **Web UI**: Forwarded to `http://127.0.0.1:8080` (default credentials on vanilla images: `admin` / `admin`).
-- **Persist Flash Changes**: Pass `-write-flash out.bin` to save in-memory NVRAM/config changes on exit (input images are always opened read-only).
-
-### Verify or Recalculate Checksums
-
-```bash
+# Verify or recalculate 0x12345678 runtime header & payload checksums
 ./rtl51 checksum ./firmwares/HRRF_V200.2.5_ZX310S-4T2XH_0422.bin
 ./rtl51 checksum -o patched.bin modified.bin
+
+# Generate SPI Flash Security Register (0x48) payload for a flash chip UID
+./rtl51 otp -a v1         10093f3010093f30
+./rtl51 otp -a 1          e6632c25a344b330   # v2-algo1 (-a 2 for v2-algo2, -a sirivision)
 ```
 
-### Generate OTP Security Register Payload
+### Multi-Switch Labs & Wireshark Capture
+
+Attach front-panel ports to UDP datagram tunnels (GNS3/QEMU `NIO_UDP` wire format — 1 datagram = 1 raw Ethernet frame, works with Scapy or another `rtl51` instance) and dump every port + the `0x8899`-tagged CPU interface (`cpu9`) to `pcapng`:
 
 ```bash
-./rtl51 otp -a v1 10093f3010093f30
-./rtl51 otp -a 1  e6632c25a344b330
+# Cable port 2 on Switch A directly to port 2 on Switch B and capture Switch A's fabric
+./rtl51 boot -http 127.0.0.1:8081 -pcap switch-a.pcapng \
+  -port 2=127.0.0.1:10001,peer=127.0.0.1:10002 ./firmwares/SWTG118AS-v2.0.bin
+
+./rtl51 boot -http 127.0.0.1:8082 \
+  -port 2=127.0.0.1:10002,peer=127.0.0.1:10001 ./firmwares/SWTG018AS-A-v2.0.1.bin
 ```
 
-## Included Reference Firmwares (`./firmwares`)
+Custom board layouts and management port selection are supported via `-portmap 4,5,6,7,8,3` and `-mgmt-port <N>`.
 
-| File | Kind | Dialect / Coverage |
-| :--- | :--- | :--- |
-| `SWTG118AS-v1.0-unmanaged.bin` | `full-unmanaged` | 512 KB unmanaged RTL8373 (`9600` baud IOL CLI) |
-| `SWTG118AS-v2.0.bin` | `full-managed` | HRUI v1.x 8+1 port RTL8373 (`v1` OTP, Cookie auth) |
-| `SWTG115AS-v2.0.bin` | `full-managed` | HRUI v1.x 4+1 port RTL8372 (4 MB flash layout) |
-| `SWTG018AS-A-v2.0.1.bin` | `full-managed` | Horaco v2.0.1 8+1 port (`v2-algo1` OTP, `Referer` check, `dhcp_snooping.cgi`) |
-| `HRRF_V200.2.5_ZX310S-4T2XH_0422.bin` | `update` | HRUI V200.2.5 4+2 port (`transceiver.cgi`, `savecfg.cgi`) |
-| `S600WP-4GT-2SX-SEV1.9.bin` | `update` | Hasivo v1.9 4+2 port PoE (`pse_system.cgi`, `pse_port.cgi`, `timed_reboot.cgi`) |
-| `S25G2109F-240710EN-U.bin` | `update` | Sirivision 8+1 port (`sirivision` OTP, HTTP Basic Auth, LACP `trunk.cgi?page=lacp`, `dhcp.cgi`) |
+## What's Emulated
+
+- **`pkg/mcs51`** — Machine-cycle-accurate DW8051 core, 32-bank Keil C51 code banking (`PSBANK` / `0xBB` hardware LIFO), `MOV Direct, Direct` operand ordering, Timers 0/1/2, and 2-level `IP` interrupt preemption.
+- **`pkg/rtl837x`** — Copy-on-write SPI NOR flash with automatic `0x48` Security Register calibration (`v1`, `v2-algo1`, `v2-algo2`, `sirivision`); 4096-entry VLAN & L2 tables with learning/aging; L2 forwarding engine (802.1Q, STP/RSTP, LACP/LAG, IGMP/MLD snooping, RLDP loop detection, port isolation); Clause 45 MDIO/SerDes; 4-port I2C PoE PSE telemetry; CPU NIC DMA (`0x8899` tags); per-port `pcapng` writer.
+- **`pkg/netbridge`** — In-process gVisor `netstack` auto-learning the switch IP (across static & DHCP changes), HTTP proxy for the Web UI, and UDP port tunnels.
+- **`pkg/firmware`** — Content-based image inspector, checksum patcher, and standalone web-upgrade `.bin` unpacker (synthesizes a 2 MB flash image + interrupt vector stubs in memory so update files boot without a SPI dump).
+
+## Reference Firmwares
+
+Seven unmodified vendor images (512 KB unmanaged, 2 MB/4 MB full SPI dumps, and standalone web-upgrade `.bin` files are included in [`./firmwares`](firmwares) for quick boot and end-to-end testing — see [`firmwares/README.md`](firmwares/README.md) for the full list and provenance notice.
 
 ## Testing
 
 ```bash
-go test -v ./...
+go test -race ./...
 ```
+
+The test suite boots the reference firmware images end-to-end and verifies Web UI endpoints, NVRAM/IP changes, VLANs, STP, LACP, IGMP, RLDP, UDP port tunnels, and `pcapng` output.
+
+## License & Credits
+
+- **`rtl51` source code** is released under the [MIT License](LICENSE).
+- **Firmware binaries** in [`./firmwares`](firmwares/README.md) are unmodified third-party vendor dumps and web-upgrade images downloaded from the internet. They are **not** my work and are **not** covered by the MIT license — all rights belong to their respective copyright holders, and they are kept solely for emulation testing and research.
+- **Credits**: Builds on foundational RTL837x firmware, flash layout, and OTP (`encuid` / `encuid2`) reverse-engineering work from [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS) and the ServeTheHome community, as well as board port profiles from `logicog/RTLPlayground` (MIT).
