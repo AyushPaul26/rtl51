@@ -38,7 +38,8 @@ jobs:
           while IFS=, read -r url name sha; do
             case "$url" in "#"*|"") continue;; esac
             [ -f "firmwares/$name" ] && continue
-            curl -fsSL --retry 3 "$url" -o "$tmp"
+            # sirivision.com omits its intermediate cert; the sha256 below is the integrity check.
+            curl -fsSL --retry 3 "$url" -o "$tmp" || curl -fsSLk "$url" -o "$tmp"
             if unzip -tq "$tmp" >/dev/null 2>&1; then
               unzip -p "$tmp" "*$name" > "firmwares/$name"
             else
