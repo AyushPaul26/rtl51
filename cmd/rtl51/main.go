@@ -167,6 +167,7 @@ func cmdBoot(args []string) {
 	fs.StringVar(&macStr, "mac", "", "Optional hardware MAC address override in memory (e.g. 02:00:00:00:00:02)")
 	fs.StringVar(&opts.writeFlashPath, "write-flash", "", "Optional output file path to persist in-memory flash modifications on exit")
 	fs.Uint64Var(&opts.maxCycles, "max-cycles", 0, "Optional maximum CPU cycles to execute (0 = run until interrupted)")
+	fs.BoolVar(&opts.turbo, "turbo", false, "Run at full speed instead of pacing the idle emulation loop to real time")
 	fs.StringVar(&opts.pcapPath, "pcap", "", "Optional output file path to write per-port pcapng capture")
 	fs.StringVar(&opts.portMap, "portmap", "", "Optional comma-separated front-to-chip port map (e.g. 4,5,6,7,8,3)")
 	fs.IntVar(&opts.mgmtFrontPort, "mgmt-port", 1, "1-based front-panel port for the gVisor management host")

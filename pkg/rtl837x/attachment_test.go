@@ -265,3 +265,22 @@ func TestPcapSinkRecordsPortsAndCPUTag(t *testing.T) {
 		}
 	}
 }
+
+func TestInputPendingSeesSerialAndIngress(t *testing.T) {
+	s := newAttachSoC(t)
+	if s.InputPending() {
+		t.Fatal("InputPending with nothing queued")
+	}
+	s.IngressFrame(4, make([]byte, 60))
+	if !s.InputPending() {
+		t.Fatal("InputPending missed a queued ingress frame")
+	}
+	s.StepBatch(1)
+	if s.InputPending() {
+		t.Fatal("InputPending after the ingress queue drained")
+	}
+	s.SendSerial([]byte{'x'})
+	if !s.InputPending() {
+		t.Fatal("InputPending missed queued serial input")
+	}
+}

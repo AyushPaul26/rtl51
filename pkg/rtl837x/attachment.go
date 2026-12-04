@@ -91,6 +91,20 @@ func (s *SoC) IngressQueueLen(port uint8) int {
 	return len(s.ingress[port])
 }
 
+// InputPending reports whether serial input or ingress frames are waiting for the next StepBatch.
+func (s *SoC) InputPending() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	for p := range s.ingress {
+		if len(s.ingress[p]) > 0 {
+			return true
+		}
+	}
+	s.uartMu.Lock()
+	defer s.uartMu.Unlock()
+	return len(s.rxBuf) > 0
+}
+
 // Reg reads an ASIC register, serialised with StepBatch.
 func (s *SoC) Reg(r uint16) uint32 {
 	s.stateMu.Lock()

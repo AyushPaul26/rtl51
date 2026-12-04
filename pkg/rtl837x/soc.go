@@ -203,6 +203,9 @@ func (s *SoC) pumpUARTRX() {
 // secCounterShift sets the 1 Hz second counter period to 2^21 cycles.
 const secCounterShift = 21
 
+// CyclesPerSecond is the number of CPU cycles in one emulated second (one RegSecCounter period).
+const CyclesPerSecond = 1 << secCounterShift
+
 // StepBatch drains queued ingress through the forwarding engine, then executes up to n instructions,
 // incrementing the hardware 1-second counter and ticking the engine's aging and RLDP clocks on every boundary.
 func (s *SoC) StepBatch(n int) {

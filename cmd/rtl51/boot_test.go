@@ -98,3 +98,12 @@ func TestBootEmulatorReturnsAtMaxCycles(t *testing.T) {
 		t.Fatal("expected error when -port collides with -mgmt-port")
 	}
 }
+
+func TestBatchDurationIsEmulatedTime(t *testing.T) {
+	if got := batchDuration(rtl837x.CyclesPerSecond); got != time.Second {
+		t.Fatalf("one emulated second of cycles = %v, want 1s", got)
+	}
+	if got := batchDuration(rtl837x.CyclesPerSecond / 4); got != 250*time.Millisecond {
+		t.Fatalf("a quarter second of cycles = %v, want 250ms", got)
+	}
+}

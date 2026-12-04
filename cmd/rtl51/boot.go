@@ -21,6 +21,7 @@ type bootOptions struct {
 	portMap        string
 	mgmtFrontPort  int
 	portSpecs      []string
+	turbo          bool
 }
 
 func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
@@ -144,8 +145,17 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 
 	const stepChunk = 25_000
 	const fastBootCycles = 130_000_000
+	// Idle emulation is paced to real time unless -turbo or -max-cycles asks for full speed. HTTP, serial
+	// and front-port input lifts the pacing until inputBoost after the last of it.
+	const inputBoost = 100 * time.Millisecond
+	paced := !opts.turbo && opts.maxCycles == 0
+	var boostUntil time.Time
 	for ctx.Err() == nil {
-		boost := soc.CPU.Cycles < fastBootCycles || bridge.Busy()
+		if paced && (bridge.Busy() || soc.InputPending()) {
+			boostUntil = time.Now().Add(inputBoost)
+		}
+		boost := soc.CPU.Cycles < fastBootCycles || bridge.Busy() || time.Now().Before(boostUntil)
+		start, before := time.Now(), soc.CPU.Cycles
 		if boost {
 			soc.StepBatch(100_000)
 		} else {
@@ -154,9 +164,17 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		if opts.maxCycles > 0 && soc.CPU.Cycles >= opts.maxCycles {
 			break
 		}
-		if !boost {
+		switch {
+		case boost:
+		case !paced:
 			// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
 			time.Sleep(50 * time.Microsecond)
+		default:
+			// Sleep off the emulated time the batch covered, waking at once for new input.
+			due := start.Add(batchDuration(soc.CPU.Cycles - before))
+			for time.Now().Before(due) && ctx.Err() == nil && !bridge.Busy() && !soc.InputPending() {
+				time.Sleep(100 * time.Microsecond)
+			}
 		}
 	}
 
@@ -167,4 +185,9 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		fmt.Fprintf(os.Stderr, "\n[rtl51] Persisted flash image to %s\n", opts.writeFlashPath)
 	}
 	return nil
+}
+
+// batchDuration is the real time that cycles CPU cycles of emulated time take.
+func batchDuration(cycles uint64) time.Duration {
+	return time.Duration(cycles) * time.Second / rtl837x.CyclesPerSecond
 }
