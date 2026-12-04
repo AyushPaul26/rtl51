@@ -284,3 +284,158 @@ func TestInputPendingSeesSerialAndIngress(t *testing.T) {
 		t.Fatal("InputPending missed queued serial input")
 	}
 }
+
+// readMIB reads hardware MIB id on port through RegStatGet and returns the 64-bit counter.
+func readMIB(t *testing.T, a *ASIC, port, id uint32) uint64 {
+	t.Helper()
+	a.WriteReg(RegStatGet, id<<5|port<<1|1)
+	if a.Regs[RegStatGet]&1 != 0 {
+		t.Fatal("RegStatGet busy bit did not clear")
+	}
+	return uint64(a.Regs[RegStatVHigh])<<32 | uint64(a.Regs[RegStatVLow])
+}
+
+func TestPortMIBCountsForwardedFrames(t *testing.T) {
+	s := newAttachSoC(t)
+	a := s.ASIC
+	s.Attach(4)
+	s.Attach(5)
+	frame := func(dst [6]byte, n int) []byte {
+		f := make([]byte, n)
+		copy(f, dst[:])
+		f[11] = 1
+		return f
+	}
+	s.IngressFrame(4, frame([6]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, 60))
+	s.IngressFrame(4, frame([6]byte{0x01, 0x00, 0x5E, 0, 0, 1}, 96))
+	s.IngressFrame(4, frame([6]byte{0x02, 0, 0, 0, 0, 9}, 196))
+	s.StepBatch(1)
+
+	for _, tc := range []struct {
+		name string
+		id   uint32
+		want uint64
+	}{
+		{"ifInOctets", MIBIfInOctets, 64 + 100 + 200}, // with FCS
+		{"ifInUcastPkts", MIBIfInUcastPkts, 1},
+		{"ifInMulticastPkts", MIBIfInMulticastPkts, 1},
+		{"ifInBroadcastPkts", MIBIfInBroadcastPkts, 1},
+		{"RxGoodCnt", MIBRxGoodCnt, 3},
+	} {
+		if got := readMIB(t, a, 4, tc.id); got != tc.want {
+			t.Errorf("port 4 %s = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	// All three flood to port 5.
+	for _, tc := range []struct {
+		name string
+		id   uint32
+		want uint64
+	}{
+		{"TxGoodCnt", MIBTxGoodCnt, 3},
+		{"ifOutOctets", MIBIfOutOctets, 64 + 100 + 200},
+		{"ifOutUcastPkts", MIBIfOutUcastPkts, 1},
+		{"ifOutMulticastPkts", MIBIfOutMulticastPkts, 1},
+		{"ifOutBroadcastPkts", MIBIfOutBroadcastPkts, 1},
+		{"RxErrorCnt/TxErrorCnt", MIBErrorCnt, 0},
+	} {
+		if got := readMIB(t, a, 5, tc.id); got != tc.want {
+			t.Errorf("port 5 %s = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	a.MIB[4][MIBIfInOctets] = 0x1_0000_0005
+	if got := readMIB(t, a, 4, MIBIfInOctets); got != 0x1_0000_0005 {
+		t.Errorf("64-bit counter read back as 0x%X", got)
+	}
+	a.WriteReg(RegStatPortReset, 0x10|4)
+	if got := readMIB(t, a, 4, MIBIfInOctets); got != 0 {
+		t.Errorf("port 4 ifInOctets after port reset = %d", got)
+	}
+	if got := readMIB(t, a, 5, MIBTxGoodCnt); got != 3 {
+		t.Errorf("port 4 reset cleared port 5: TxGoodCnt = %d", got)
+	}
+	a.WriteReg(RegStatReset, 1)
+	if got := readMIB(t, a, 5, MIBTxGoodCnt); got != 0 {
+		t.Errorf("port 5 TxGoodCnt after global reset = %d", got)
+	}
+}
+
+// Receive counters follow Switch.Ingress: nothing is counted for a frame it would not accept.
+func TestPortMIBSkipsFramesIngressRejects(t *testing.T) {
+	s := newAttachSoC(t)
+	a := s.ASIC
+	s.Attach(4)
+	s.Attach(5)
+	f := make([]byte, 60)
+	f[0], f[11] = 0x02, 1
+
+	s.IngressFrame(4, f[:13]) // runt: too short to parse
+	s.IngressFrame(CPUPort, f)
+	a.writePHY(5, 31, 0xA610, 0x2858) // power the PHY down, as /port.cgi does to disable a port
+	for range MaxPortQueueDepth + 2 {
+		s.IngressFrame(5, f)
+	}
+	s.StepBatch(1)
+
+	for _, tc := range []struct {
+		name     string
+		port, id uint32
+	}{
+		{"runt frame RxGoodCnt", 4, MIBRxGoodCnt},
+		{"runt frame ifInOctets", 4, MIBIfInOctets},
+		{"CPU port RxGoodCnt", CPUPort, MIBRxGoodCnt},
+		{"admin-disabled port RxGoodCnt", 5, MIBRxGoodCnt},
+		{"admin-disabled port etherStatsDropEvents", 5, MIBDropEvents},
+	} {
+		if got := readMIB(t, a, tc.port, tc.id); got != 0 {
+			t.Errorf("%s = %d, want 0", tc.name, got)
+		}
+	}
+}
+
+func TestStatTriggerBitsSelfClear(t *testing.T) {
+	a := NewASIC(0)
+	a.MIB[4][MIBRxGoodCnt] = 7
+	a.Regs[RegStatVLow] = 0xDEAD
+
+	// Without ACC_CMD nothing executes: the result registers keep their contents.
+	a.WriteReg(RegStatGet, MIBRxGoodCnt<<5|4<<1)
+	if a.Regs[RegStatVLow] != 0xDEAD {
+		t.Fatalf("RegStatGet without bit 0 ran a read: RegStatVLow = 0x%X", a.Regs[RegStatVLow])
+	}
+	if got := readMIB(t, a, 4, MIBRxGoodCnt); got != 7 {
+		t.Fatalf("RxGoodCnt = %d, want 7", got)
+	}
+
+	a.WriteReg(RegStatPortReset, 0x10|4)
+	if got := a.Regs[RegStatPortReset]; got != 4 {
+		t.Errorf("RegStatPortReset = 0x%X after reset, want 0x4 (RST_PORT_FLAG cleared)", got)
+	}
+	a.WriteReg(RegStatReset, 1)
+	if got := a.Regs[RegStatReset]; got != 0 {
+		t.Errorf("RegStatReset = 0x%X after reset, want 0", got)
+	}
+}
+
+func TestPortMIBCountsQueueDrops(t *testing.T) {
+	s := newAttachSoC(t)
+	a := s.ASIC
+	s.Attach(5)
+	f := make([]byte, 60)
+	f[0], f[11] = 0x02, 1
+	for range MaxPortQueueDepth + 2 {
+		s.IngressFrame(4, f)
+	}
+	// etherStatsDropEvents is the low word of its pair: read from RegStatVLow.
+	if got := readMIB(t, a, 4, MIBDropEvents); got != 2 {
+		t.Errorf("port 4 etherStatsDropEvents = %d, want 2", got)
+	}
+	for range MaxPortQueueDepth + 3 {
+		s.routeEgressLocked([]Egress{{Port: 5, SrcPort: 4, Frame: f}})
+	}
+	// ifOutDiscards is the high word of its pair: read from RegStatVHigh.
+	if got := readMIB(t, a, 5, MIBOutDiscards); got != 3<<32 {
+		t.Errorf("port 5 ifOutDiscards pair = 0x%X, want 3 in the high word", got)
+	}
+}
