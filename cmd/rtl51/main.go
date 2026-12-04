@@ -170,7 +170,7 @@ func cmdBoot(args []string) {
 	fs.StringVar(&opts.pcapPath, "pcap", "", "Optional output file path to write per-port pcapng capture")
 	fs.StringVar(&opts.portMap, "portmap", "", "Optional comma-separated front-to-chip port map (e.g. 4,5,6,7,8,3)")
 	fs.IntVar(&opts.mgmtFrontPort, "mgmt-port", 1, "1-based front-panel port for the gVisor management host")
-	fs.Func("port", "Repeatable UDP port tunnel: <front>=<bind [host]:port>[,peer=<host:port>]", func(v string) error {
+	fs.Func("port", "Repeatable UDP port tunnel: <front>=<bind [host]:port>[,peer=<host:port>][,speed=<rate>]", func(v string) error {
 		opts.portSpecs = append(opts.portSpecs, v)
 		return nil
 	})

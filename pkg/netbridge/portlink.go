@@ -19,19 +19,20 @@ const (
 	MaxFrameBytes = 1522
 )
 
-// PortSpec describes a -port CLI binding (<front>=<bind host:port>[,peer=<host:port>]).
+// PortSpec describes a -port CLI binding (<front>=<bind host:port>[,peer=<host:port>][,speed=<rate>]).
 type PortSpec struct {
 	FrontPort int
 	BindAddr  string
 	PeerAddr  string
+	Speed     rtl837x.PortSpeed
 }
 
-// ParsePortSpec parses "<front>=<bind [host]:port>[,peer=<[host]:port>]". An empty bind host defaults to
+// ParsePortSpec parses "<front>=<bind [host]:port>[,peer=<[host]:port>][,speed=<rate>]". An empty bind host defaults to
 // 127.0.0.1 and an empty peer host to the bind host (loopback if the bind host is unspecified).
 func ParsePortSpec(spec string) (PortSpec, error) {
 	frontStr, rest, ok := strings.Cut(spec, "=")
 	if !ok || frontStr == "" || rest == "" {
-		return PortSpec{}, fmt.Errorf("invalid port spec %q (want <front>=<host:port>[,peer=<host:port>])", spec)
+		return PortSpec{}, fmt.Errorf("invalid port spec %q (want <front>=<host:port>[,peer=<host:port>][,speed=<rate>])", spec)
 	}
 	front, err := strconv.Atoi(strings.TrimSpace(frontStr))
 	if err != nil || front < 1 {
@@ -52,20 +53,36 @@ func ParsePortSpec(spec string) (PortSpec, error) {
 	}
 
 	var peerAddr string
+	var speed rtl837x.PortSpeed
+	var hasSpeed bool
 	for _, opt := range parts[1:] {
 		k, v, ok := strings.Cut(strings.TrimSpace(opt), "=")
-		if !ok || k != "peer" || v == "" {
-			return PortSpec{}, fmt.Errorf("invalid option %q in %q (expected peer=<host:port>)", opt, spec)
+		if !ok || v == "" {
+			return PortSpec{}, fmt.Errorf("invalid option %q in %q (expected peer=<host:port> or speed=<rate>)", opt, spec)
 		}
-		if peerAddr != "" {
-			return PortSpec{}, fmt.Errorf("duplicate peer option in %q", spec)
-		}
-		peerAddr, err = normalizeHostPort(v, peerHost, false)
-		if err != nil {
-			return PortSpec{}, fmt.Errorf("invalid peer address %q: %w", v, err)
+		switch k {
+		case "peer":
+			if peerAddr != "" {
+				return PortSpec{}, fmt.Errorf("duplicate peer option in %q", spec)
+			}
+			peerAddr, err = normalizeHostPort(v, peerHost, false)
+			if err != nil {
+				return PortSpec{}, fmt.Errorf("invalid peer address %q: %w", v, err)
+			}
+		case "speed":
+			if hasSpeed {
+				return PortSpec{}, fmt.Errorf("duplicate speed option in %q", spec)
+			}
+			speed, err = rtl837x.ParsePortSpeed(v)
+			if err != nil {
+				return PortSpec{}, fmt.Errorf("invalid speed in %q: %w", spec, err)
+			}
+			hasSpeed = true
+		default:
+			return PortSpec{}, fmt.Errorf("invalid option %q in %q (expected peer=<host:port> or speed=<rate>)", opt, spec)
 		}
 	}
-	return PortSpec{FrontPort: front, BindAddr: bindAddr, PeerAddr: peerAddr}, nil
+	return PortSpec{FrontPort: front, BindAddr: bindAddr, PeerAddr: peerAddr, Speed: speed}, nil
 }
 
 func normalizeHostPort(addr, defaultHost string, allowZero bool) (string, error) {

@@ -307,14 +307,19 @@ func TestFirmwareRSTPBlocksSelfLoop(t *testing.T) {
 	runCPUs(t, soc)
 	w := newWebClient(t, bridge, soc.Info.IP.String())
 	w.postNoWait("/loop.cgi", "func_type=3&interval_time=2&recover_time=10&cmd=loop")
-	p2, p3 := frontChip(t, soc, 2), frontChip(t, soc, 3)
+	p1, p2, p3 := frontChip(t, soc, 1), frontChip(t, soc, 2), frontChip(t, soc, 3)
 	stp := func(p uint8) uint32 { return soc.Reg(rtl837x.RegMSTPState) >> (2 * p) & 3 }
-	waitFor(t, 30*time.Second, "STP to settle", func() bool {
-		return (soc.Reg(rtl837x.RegRMACtrl00)>>4)&3 == 1 && stp(p2) == 3 && stp(p3) == 3
+	waitFor(t, 30*time.Second, "STP to settle on management port", func() bool {
+		return (soc.Reg(rtl837x.RegRMACtrl00)>>4)&3 == 1 && stp(p1) == 3
 	})
+	if stp(p2) == 3 || stp(p3) == 3 {
+		t.Fatalf("unattached ports entered STP forwarding: p2=%d p3=%d", stp(p2), stp(p3))
+	}
 
 	t.Cleanup(ConnectPorts(t.Context(), soc, p2, soc, p3))
-	waitFor(t, 30*time.Second, "a looped port to stop forwarding", func() bool { return stp(p2) != 3 || stp(p3) != 3 })
+	waitFor(t, 30*time.Second, "one looped port forwarding and the other blocked", func() bool {
+		return (stp(p2) == 3) != (stp(p3) == 3)
+	})
 	waitFor(t, 30*time.Second, "stp_port to show a non-forwarding port", func() bool {
 		_, page, _ := w.fetch(http.MethodGet, "/loop.cgi?page=stp_port", "") // may time out while the loop storms
 		return strings.Contains(page, "Discarding") || strings.Contains(page, "Blocking")
@@ -421,4 +426,129 @@ func TestFirmwareLACPAggregates(t *testing.T) {
 			t.Errorf("NIC TX resyncs = %d, want 0", r)
 		}
 	}
+}
+
+func portCGIRow(html, portName string) string {
+	re := regexp.MustCompile(`(?s)<tr>\s*<td>` + regexp.QuoteMeta(portName) + `</td>.*?</tr>`)
+	m := re.FindString(html)
+	if m == "" {
+		return ""
+	}
+	cells := regexp.MustCompile(`<td>(.*?)</td>`).FindAllStringSubmatch(m, -1)
+	cols := make([]string, len(cells))
+	for i, c := range cells {
+		cols[i] = c[1]
+	}
+	return strings.Join(cols, "|")
+}
+
+func TestFirmwarePortCGIReflection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	soc, _, bridge := bootBridge(t, swtg118)
+	p2 := frontChip(t, soc, 2)
+	p4 := frontChip(t, soc, 4)
+	p9 := frontChip(t, soc, 9)
+	att2 := soc.Attach(p2)
+	t.Cleanup(func() { soc.Detach(p2) })
+	att4 := soc.Attach(p4)
+	t.Cleanup(func() { soc.Detach(p4) })
+	soc.Attach(p9)
+	t.Cleanup(func() { soc.Detach(p9) })
+	runCPUs(t, soc)
+
+	w := newWebClient(t, bridge, soc.Info.IP.String())
+
+	// Initial state: attached ports up (2.5G copper / 10G SFP+), unattached Port 3 link-down.
+	page := w.get("/port.cgi")
+	for portName, want := range map[string]string{
+		"Port 1": "Port 1|Enable|Auto|2500Full|Off|Off",
+		"Port 2": "Port 2|Enable|Auto|2500Full|Off|Off",
+		"Port 3": "Port 3|Enable|Auto|Link Down|Off|Off",
+		"Port 9": "Port 9|Enable|Auto|10GFull|Off|Off",
+	} {
+		if got := portCGIRow(page, portName); got != want {
+			t.Fatalf("initial %s = %q, want %q", portName, got, want)
+		}
+	}
+
+	postAndWait := func(portName, form, want string) {
+		t.Helper()
+		w.post("/port.cgi", form)
+		waitFor(t, 10*time.Second, portName+" -> "+want, func() bool {
+			return portCGIRow(w.get("/port.cgi"), portName) == want
+		})
+	}
+
+	// Copper admin disable drops link and blocks both ingress and egress forwarding.
+	postAndWait("Port 2", "portid=1&state=0&speed_duplex=0&flow=0&submit=+++Apply+++&cmd=port",
+		"Port 2|Disable|Auto|Link Down|Off|Off")
+
+	// Drain any prior frames from att2 and att4 before verifying forwarding is gated.
+	for len(att2.RX) > 0 {
+		<-att2.RX
+	}
+	for len(att4.RX) > 0 {
+		<-att4.RX
+	}
+	src2 := [6]byte{0x02, 0x11, 0x22, 0x33, 0x44, 0x02}
+	src4 := [6]byte{0x02, 0x11, 0x22, 0x33, 0x44, 0x04}
+	bcast := [6]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	soc.IngressFrame(p2, buildFrame(bcast, src2, 0x88B5, 46))
+	soc.IngressFrame(p4, buildFrame(bcast, src4, 0x88B5, 46))
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case f := <-att4.RX:
+		if bytes.Equal(f[6:12], src2[:]) {
+			t.Fatalf("frame from admin-disabled Port 2 forwarded to Port 4")
+		}
+	default:
+	}
+	select {
+	case f := <-att2.RX:
+		if bytes.Equal(f[6:12], src4[:]) {
+			t.Fatalf("frame from Port 4 egressed admin-disabled Port 2")
+		}
+	default:
+	}
+
+	// Copper forced speed/duplex and AN speed/flow-control reflection.
+	postAndWait("Port 2", "portid=1&state=1&speed_duplex=3&flow=0&submit=+++Apply+++&cmd=port",
+		"Port 2|Enable|100 Half|100Half|Off|Off")
+	postAndWait("Port 2", "portid=1&state=1&speed_duplex=4&flow=0&submit=+++Apply+++&cmd=port",
+		"Port 2|Enable|100 Full|100Full|Off|Off")
+	postAndWait("Port 2", "portid=1&state=1&speed_duplex=5&flow=1&submit=+++Apply+++&cmd=port",
+		"Port 2|Enable|1000Full|1000Full|On|On")
+	postAndWait("Port 2", "portid=1&state=1&speed_duplex=0&flow=1&submit=+++Apply+++&cmd=port",
+		"Port 2|Enable|Auto|2500Full|On|On")
+
+	// Simulated link partner speed caps Auto negotiation.
+	soc.SetPortSpeed(p2, rtl837x.Speed1000M)
+	if got := portCGIRow(w.get("/port.cgi"), "Port 2"); got != "Port 2|Enable|Auto|1000Full|On|On" {
+		t.Fatalf("Port 2 with Speed1000M = %q, want 1000Full|On|On", got)
+	}
+
+	// Re-enabled Port 2 forwards traffic again.
+	soc.IngressFrame(p2, buildFrame(bcast, src2, 0x88B5, 46))
+	waitFor(t, 5*time.Second, "re-enabled Port 2 frame to reach Port 4", func() bool {
+		for {
+			select {
+			case f := <-att4.RX:
+				if bytes.Equal(f[6:12], src2[:]) {
+					return true
+				}
+			default:
+				return false
+			}
+		}
+	})
+
+	// SFP+ port admin disable, forced speeds, and flow control.
+	postAndWait("Port 9", "portid=8&state=0&speed_duplex=0&flow=0&submit=+++Apply+++&cmd=port",
+		"Port 9|Disable|Auto|Link Down|Off|Off")
+	postAndWait("Port 9", "portid=8&state=1&speed_duplex=6&flow=1&submit=+++Apply+++&cmd=port",
+		"Port 9|Enable|2.5G Full|2500Full|On|On")
+	postAndWait("Port 9", "portid=8&state=1&speed_duplex=8&flow=0&submit=+++Apply+++&cmd=port",
+		"Port 9|Enable|10G Full|10GFull|Off|Off")
 }

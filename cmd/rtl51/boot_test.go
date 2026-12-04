@@ -63,6 +63,32 @@ func TestBootEmulatorReturnsAtMaxCycles(t *testing.T) {
 		t.Fatalf("pcap IDBs = %d, want %d", idbs, rtl837x.CPUPort+1)
 	}
 
+	// Verify -port with simulated link speed applies the configured speed to the attached port.
+	img := make([]byte, 0x80000)
+	for i := range img {
+		img[i] = 0xFF
+	}
+	img[0], img[1] = 0x00, 0x40
+	copy(img[2:], []byte{0x80, 0xFE})
+	soc2, err := rtl837x.NewSoC(img, firmware.ImageInfo{Kind: firmware.ImageKindFullUnmanaged}, nil)
+	if err != nil {
+		t.Fatalf("NewSoC: %v", err)
+	}
+	if err := bootEmulator(soc2, bootOptions{
+		mgmtFrontPort: 1,
+		portSpecs:     []string{"2=127.0.0.1:0,speed=1G"},
+		maxCycles:     100,
+	}); err != nil {
+		t.Fatalf("bootEmulator with -port speed: %v", err)
+	}
+	// After bootEmulator returns, its deferred link.Close() detached port 2, so re-attaching
+	// chip port 1 should still reflect the configured 1000M simulated link speed.
+	chip2, _ := soc2.Board.ChipPort(2)
+	soc2.Attach(chip2)
+	if got := (soc2.Reg(rtl837x.RegLinks) >> (4 * chip2)) & 0xF; got != 0x2 {
+		t.Fatalf("port 2 speed nibble = 0x%X, want 0x2 (1000M)", got)
+	}
+
 	// Reject a -port tunnel on the same front port as -mgmt-port.
 	if err := bootEmulator(soc, bootOptions{
 		mgmtFrontPort: 1,

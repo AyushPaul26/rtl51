@@ -172,6 +172,8 @@ func (s *Switch) reg(r uint16) uint32 { return s.asic.Regs[r] }
 
 func (s *Switch) ports() uint16 { return ChipPortMask(s.asic.Regs[RegModelNameInfo]) }
 
+func (s *Switch) activePorts() uint16 { return s.ports() & s.asic.AdminEnabledMask() }
+
 func (s *Switch) vlan(vid uint16) (members, untag uint16) {
 	v := s.asic.VLANTable[vid&0x0FFF]
 	return uint16(v & 0x3FF), uint16(v>>10) & 0x3FF
@@ -198,7 +200,7 @@ func (s *Switch) forwardingMask() uint16 {
 // Ingress switches a frame received on a front chip port and returns the frames that leave the switch.
 func (s *Switch) Ingress(port uint8, raw []byte) []Egress {
 	f, ok := parseFrame(raw)
-	if !ok || port == CPUPort || s.ports()>>port&1 == 0 {
+	if !ok || port == CPUPort || s.activePorts()>>port&1 == 0 {
 		return nil
 	}
 	if s.rldpReceive(port, &f) {
@@ -243,7 +245,7 @@ func (s *Switch) CPUTX(raw []byte, tag CPUTag, hasTag bool) []Egress {
 	keep := hasTag && tag.Flags&cpuTagKeep != 0
 	if hasTag && !tag.Allow {
 		vid, _ := s.frameVID(CPUPort, &f)
-		return s.emit(&f, vid, tag.PortMask&s.ports()&^cpuMask, CPUPort, keep)
+		return s.emit(&f, vid, tag.PortMask&s.activePorts()&^cpuMask, CPUPort, keep)
 	}
 	vid, ok := s.classify(CPUPort, &f, false)
 	if !ok {
@@ -428,11 +430,11 @@ func (s *Switch) forward(p uint8, f *frame, vid, limit uint16, keep bool) []Egre
 		set = members&s.floodMask(f) | members&cpuMask
 		allow = set
 	}
-	elig := s.ports() & limit & s.forwardingMask() &^ (1 << p)
+	elig := s.activePorts() & limit & s.forwardingMask() &^ (1 << p)
 	if p != CPUPort {
 		elig &= uint16(s.reg(RegPortIsolation + 4*uint16(p)))
 	}
-	return s.emit(f, vid, s.lagSelect(p, f, set&elig, elig&allow), p, keep)
+	return s.emit(f, vid, s.lagSelect(p, f, set, elig&allow)&elig, p, keep)
 }
 
 func (s *Switch) trunkMembers(g uint16) uint16 { return uint16(s.reg(RegTrkMbrCtrl+4*g)) & frontPorts }
@@ -449,7 +451,8 @@ func (s *Switch) trunkOf(p uint8) uint16 {
 
 // lagSelect sends nothing back into the ingress trunk and replaces the copies for each other trunk with
 // one hash-picked member of cands, preferring link-up members [assumed: SDK gives no hash or flood rule].
-// set must be a subset of cands.
+// Non-trunk bits in set are left unchanged (the caller masks them with elig); trunk copies with no
+// eligible member in cands are dropped.
 func (s *Switch) lagSelect(p uint8, f *frame, set, cands uint16) uint16 {
 	up := uint16(s.reg(RegLinksSts)) & allPorts
 	for g := range uint16(trkGroups) {
@@ -460,6 +463,10 @@ func (s *Switch) lagSelect(p uint8, f *frame, set, cands uint16) uint16 {
 			set &^= m
 		case set&m != 0:
 			c := m & cands
+			if c == 0 {
+				set &^= m
+				continue
+			}
 			if c&up != 0 {
 				c &= up
 			}
@@ -518,7 +525,7 @@ func (s *Switch) RLDPTick() []Egress {
 	portOff := len(probe)
 	probe = append(probe, make([]byte, 60-portOff)...)
 	var out []Egress
-	up := s.ports() & uint16(s.reg(RegLinksSts))
+	up := s.activePorts() & uint16(s.reg(RegLinksSts))
 	for q := range uint8(CPUPort) {
 		if up>>q&1 == 0 {
 			continue

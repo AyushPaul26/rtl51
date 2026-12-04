@@ -851,6 +851,8 @@ func TestParseCPUTag(t *testing.T) {
 
 func TestSwitchLAG(t *testing.T) {
 	sw, a := newVendorSwitch(t, chip8373)
+	a.SetPortAttached(1, true)
+	a.SetPortAttached(2, true)
 	a.Regs[RegTrkMbrCtrl] = 1<<1 | 1<<2
 	a.Regs[RegTrkHashCtrl] = 0x7E
 	const lag = uint16(1<<1 | 1<<2)
@@ -890,7 +892,7 @@ func TestSwitchLAG(t *testing.T) {
 		t.Fatalf("32 SMACs used members 0x%03X, want both", used)
 	}
 
-	a.Regs[RegLinksSts] &^= 1<<1 | 1<<17
+	a.SetPortAttached(1, false)
 	for i := range byte(16) {
 		if got := egressMask(sw.Ingress(4, eth(macB, [6]byte{0x02, 0, 0, 0, 1, i}, -1, 0x0800))); got != 1<<2 {
 			t.Fatalf("link-down member: unicast to B = 0x%03X, want port 2", got)
@@ -942,6 +944,9 @@ func TestSwitchLAGHashSelectors(t *testing.T) {
 
 func TestSwitchRLDP(t *testing.T) {
 	sw, a := newVendorSwitch(t, chip8373)
+	for p := range uint8(CPUPort) {
+		a.SetPortAttached(p, true)
+	}
 	sw.MAC = macSw
 	tick := func(n int) (out []Egress) {
 		for range n {
@@ -995,10 +1000,14 @@ func enableRLDP(a *ASIC) {
 func TestSwitchRLDPLinkDownAndClones(t *testing.T) {
 	swA, a := newVendorSwitch(t, chip8373)
 	swB, b := newVendorSwitch(t, chip8373)
+	for p := range uint8(CPUPort) {
+		a.SetPortAttached(p, true)
+		b.SetPortAttached(p, true)
+	}
 	swA.MAC, swB.MAC = macSw, macD
 	enableRLDP(a)
 	enableRLDP(b) // a clone: same magic, different MAC
-	a.Regs[RegLinksSts] &^= 1<<7 | 1<<23
+	a.SetPortAttached(7, false)
 
 	probes := swA.RLDPTick()
 	if got := egressMask(probes); got != 0x17F {

@@ -149,6 +149,10 @@ func TestParsePortSpec(t *testing.T) {
 		{"4=0.0.0.0:9006,peer=9007", PortSpec{FrontPort: 4, BindAddr: "0.0.0.0:9006", PeerAddr: "127.0.0.1:9007"}},
 		{"4=[::]:9006,peer=9007", PortSpec{FrontPort: 4, BindAddr: "[::]:9006", PeerAddr: "[::1]:9007"}},
 		{"5=:00", PortSpec{FrontPort: 5, BindAddr: "127.0.0.1:0"}},
+		{"2=:9002,speed=1G", PortSpec{FrontPort: 2, BindAddr: "127.0.0.1:9002", Speed: rtl837x.Speed1000M}},
+		{"2=9002,peer=9003,speed=2.5G", PortSpec{FrontPort: 2, BindAddr: "127.0.0.1:9002", PeerAddr: "127.0.0.1:9003", Speed: rtl837x.Speed2500M}},
+		{"6=:9006,speed=10g,peer=9007", PortSpec{FrontPort: 6, BindAddr: "127.0.0.1:9006", PeerAddr: "127.0.0.1:9007", Speed: rtl837x.Speed10G}},
+		{"7=:9007,speed=auto", PortSpec{FrontPort: 7, BindAddr: "127.0.0.1:9007", Speed: rtl837x.SpeedAuto}},
 	}
 	for _, tc := range cases {
 		got, err := ParsePortSpec(tc.in)
@@ -156,7 +160,7 @@ func TestParsePortSpec(t *testing.T) {
 			t.Fatalf("ParsePortSpec(%q) = %+v, %v, want %+v", tc.in, got, err, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "0=:9000", "1=", "1=:abc", "1=:9000,foo=bar", "1=:9000,peer=9001,peer=9002", "1=:9000,peer=0", "1=:9000,peer=10.0.0.1:0"} {
+	for _, bad := range []string{"", "0=:9000", "1=", "1=:abc", "1=:9000,foo=bar", "1=:9000,peer=9001,peer=9002", "1=:9000,peer=0", "1=:9000,peer=10.0.0.1:0", "1=:9000,speed=40G", "1=:9000,speed=", "1=:9000,speed=1G,speed=10G"} {
 		if _, err := ParsePortSpec(bad); err == nil {
 			t.Fatalf("ParsePortSpec(%q) succeeded", bad)
 		}

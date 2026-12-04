@@ -21,8 +21,14 @@ func TestAttachDetachLinkState(t *testing.T) {
 	s := newAttachSoC(t)
 	up := func(bit uint) bool { return s.ASIC.Regs[RegLinksSts]>>bit&1 != 0 }
 
-	if !up(CPUPort) || !up(16+CPUPort) {
-		t.Fatalf("CPU link bit not up before any attach: 0x%08X", s.ASIC.Regs[RegLinksSts])
+	// Power-on default: only CPUPort is link-up (10G Full); all front ports start link-down.
+	if s.ASIC.Regs[RegLinksSts] != (1<<CPUPort|1<<(16+CPUPort)) ||
+		s.ASIC.Regs[RegLinks] != 0 ||
+		s.ASIC.Regs[RegLinks89] != linkSpeed10G<<4 ||
+		s.ASIC.Regs[RegLinksDuplex] != 1<<CPUPort ||
+		s.ASIC.Regs[RegLinksPause] != 0 {
+		t.Fatalf("power-on link regs: Sts=0x%08X Links=0x%08X Links89=0x%08X Duplex=0x%08X Pause=0x%08X",
+			s.ASIC.Regs[RegLinksSts], s.ASIC.Regs[RegLinks], s.ASIC.Regs[RegLinks89], s.ASIC.Regs[RegLinksDuplex], s.ASIC.Regs[RegLinksPause])
 	}
 
 	for _, p := range []uint8{4, 8} {
@@ -48,14 +54,31 @@ func TestAttachDetachLinkState(t *testing.T) {
 			t.Fatalf("port %d link bit not restored by a second Attach: 0x%08X", p, s.ASIC.Regs[RegLinksSts])
 		}
 	}
-	if s.ASIC.Regs[RegLinks] != 0x55555555 || s.ASIC.Regs[RegLinks89]&0xFF != 0x66 || s.ASIC.Regs[RegLinksDuplex] != 0x3FF {
-		t.Fatalf("RegLinks = 0x%08X, RegLinks89 = 0x%08X, RegLinksDuplex = 0x%08X",
-			s.ASIC.Regs[RegLinks], s.ASIC.Regs[RegLinks89], s.ASIC.Regs[RegLinksDuplex])
+	wantLinks := linkSpeed2500M << (4 * 4)
+	wantLinks89 := linkSpeed10G | linkSpeed10G<<4
+	wantDuplex := uint32(1<<4 | 1<<8 | 1<<CPUPort)
+	if s.ASIC.Regs[RegLinks] != wantLinks || s.ASIC.Regs[RegLinks89]&0xFF != wantLinks89 || s.ASIC.Regs[RegLinksDuplex] != wantDuplex {
+		t.Fatalf("RegLinks = 0x%08X (want 0x%08X), RegLinks89 = 0x%08X (want 0x%02X), RegLinksDuplex = 0x%08X (want 0x%08X)",
+			s.ASIC.Regs[RegLinks], wantLinks, s.ASIC.Regs[RegLinks89], wantLinks89, s.ASIC.Regs[RegLinksDuplex], wantDuplex)
 	}
 
 	s.Detach(CPUPort)
 	if !up(CPUPort) || !up(16+CPUPort) {
 		t.Fatalf("Detach(CPUPort) cleared the CPU link bit: 0x%08X", s.ASIC.Regs[RegLinksSts])
+	}
+
+	// Absent chip ports (0..2 on RTL8372) never report link up even when Attach is called.
+	s72 := newLoopSoC(t)
+	s72.ASIC = NewASIC(chip8372)
+	for _, p := range []uint8{0, 1, 2} {
+		s72.Attach(p)
+		if s72.ASIC.Regs[RegLinksSts]&(1<<p|1<<(16+p)) != 0 {
+			t.Fatalf("RTL8372 absent port %d reported link up: 0x%08X", p, s72.ASIC.Regs[RegLinksSts])
+		}
+	}
+	s72.Attach(4)
+	if s72.ASIC.Regs[RegLinksSts]&(1<<4|1<<20) != (1<<4 | 1<<20) {
+		t.Fatalf("RTL8372 valid port 4 did not link up: 0x%08X", s72.ASIC.Regs[RegLinksSts])
 	}
 }
 

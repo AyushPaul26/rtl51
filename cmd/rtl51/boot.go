@@ -93,12 +93,19 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 			return fmt.Errorf("failed to bind -port %d (%s): %w", t.spec.FrontPort, t.spec.BindAddr, err)
 		}
 		defer link.Close()
+		if t.spec.Speed != rtl837x.SpeedAuto {
+			soc.SetPortSpeed(t.chipPort, t.spec.Speed)
+		}
 		peer := t.spec.PeerAddr
 		if peer == "" {
 			peer = "<learned>"
 		}
-		fmt.Fprintf(os.Stderr, "[rtl51] Port %d (chip %d) UDP %s (peer=%s)\n",
-			t.spec.FrontPort, t.chipPort, link.Addr(), peer)
+		speedInfo := ""
+		if t.spec.Speed != rtl837x.SpeedAuto {
+			speedInfo = ", speed=" + t.spec.Speed.String()
+		}
+		fmt.Fprintf(os.Stderr, "[rtl51] Port %d (chip %d) UDP %s (peer=%s%s)\n",
+			t.spec.FrontPort, t.chipPort, link.Addr(), peer, speedInfo)
 	}
 
 	if opts.httpAddr != "" {

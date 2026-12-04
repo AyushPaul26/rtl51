@@ -63,10 +63,12 @@ const (
 	RegL2DataOutA     uint16 = 0x5CCC
 	RegL2DataOutB     uint16 = 0x5CD0
 	RegL2DataOutC     uint16 = 0x5CD4
-	RegLinksSts       uint16 = 0x63E8
-	RegLinks          uint16 = 0x63F0
-	RegLinks89        uint16 = 0x63F4
+	RegSMIPortMask    uint16 = 0x6334 // bitmask of copper PHY ports polled over SMI [PROBE]
+	RegLinksSts       uint16 = 0x63E8 // bits 9:0 LINK_STS, bits 25:16 MAC_LINK_STS [SDK]
+	RegLinks          uint16 = 0x63F0 // speed nibble per port (ports 0..7)
+	RegLinks89        uint16 = 0x63F4 // speed nibble per port (ports 8..9)
 	RegLinksDuplex    uint16 = 0x63F8 // bit p: full duplex [assumed]; LACP only runs on set ports [PROBE]
+	RegLinksPause     uint16 = 0x63FC // bits 9:0 TX pause status, bits 25:16 RX pause status [PROBE]
 	RegNICRXCmd       uint16 = 0x784C
 	RegNICTXCmd       uint16 = 0x7850
 	RegNICRXBuffData  uint16 = 0x7874
@@ -74,6 +76,7 @@ const (
 	RegNICTXBuffAvail uint16 = 0x7880
 	RegNICTXCurrPkt   uint16 = 0x7884
 	RegCPUTXCurrPkt   uint16 = 0x7890
+	RegSDSModeSel     uint16 = 0x7B20 // bits 4:0 SDS 0 mode, bits 9:5 SDS 1 mode [PROBE]
 	RegBondInfo       uint16 = 0x7F60
 )
 
@@ -88,6 +91,10 @@ type ASIC struct {
 	PSERegs   [256]byte         // 4-port IEEE 802.3af/at/bt I2C PSE controller registers (slave 0x0D, Device ID 0x91)
 
 	highestL2Idx int // highest valid L2Table index, bounds L2 scans; maintained by putL2
+
+	portAttached      [numChipPorts]bool
+	portPeerSpeed     [numChipPorts]PortSpeed
+	portAdminDisabled uint16 // bit p set when front chip port p is administratively disabled
 
 	OnRegWrite  func(reg uint16, val uint32)
 	OnRegRead   func(reg uint16) (uint32, bool)
@@ -119,22 +126,25 @@ func NewASIC(chipID uint32) *ASIC {
 	a.Regs[RegGPIOIn1] = 0xFFFFFFFF
 	// Temperature sensor (~42 C)
 	a.Regs[RegTMResult] = 0x00002A00
-	// Port link states: all ports 0..9 up (2.5G on 0..7, 10G on 8..9), both LINK_STS (9:0) and MAC_LINK_STS (25:16) [SDK].
-	a.Regs[RegLinksSts] = 0x03FF03FF
-	a.Regs[RegLinks] = 0x55555555
-	a.Regs[RegLinks89] = 0x00000066
-	a.Regs[RegLinksDuplex] = 0x000003FF
+	// Port link states: front ports start link-down until attached via SoC.Attach;
+	// only the CPU port (9) starts permanently up at 10G Full [SDK].
+	const cpuBit = uint32(1) << CPUPort
+	a.Regs[RegLinksSts] = cpuBit | cpuBit<<16
+	a.Regs[RegLinks] = 0
+	a.Regs[RegLinks89] = linkSpeed10G << (4 * (CPUPort - 8))
+	a.Regs[RegLinksDuplex] = cpuBit
+	a.Regs[RegLinksPause] = 0
 
 	// Pre-populate Clause 45 PHY registers for ports 0..9:
 	// - dev=1, reg=2/3 and dev=30, reg=2/3 -> 0xC849 ("Not rtl8221b and skip init flow...id = c849")
-	// - dev=31, reg=0xA600 -> 0x0001 (pcs_state == 1 so RL6818_rls_lockmain doesn't spin)
+	// - dev=31, reg=0xA600 -> 0x0003 (phy_status == LAN_ON; RL6818_rls_lockmain spins while pcs_state == 1)
 	// - dev=31, reg=0xB800 -> 0x0040 (patch_rdy == 1<<6 so RL6818_pwr_on_patch doesn't spin)
 	for phy := range uint32(16) {
 		for _, dev := range []uint32{1, 7, 30, 31} {
 			a.PHYRegs[(phy<<24)|(dev<<16)|0x0002] = 0x001C
 			a.PHYRegs[(phy<<24)|(dev<<16)|0x0003] = 0xC849
 		}
-		a.PHYRegs[(phy<<24)|(31<<16)|0xA600] = 0x0001
+		a.PHYRegs[(phy<<24)|(31<<16)|0xA600] = 0x0003
 		a.PHYRegs[(phy<<24)|(31<<16)|0xB800] = 0x0040
 		// SerDes link status OK (SYNC_OK = bit 0, LINK_OK = bit 12)
 		a.SDSRegs[(phy<<16)|(0x05<<8)|0x00] = 0x1001
@@ -311,7 +321,7 @@ func (a *ASIC) AttachSFRs(cpu *mcs51.CPU) {
 		regAddr := uint16(c.RawSFR(SFR_REG_ADDRH))<<8 | uint16(c.RawSFR(SFR_REG_ADDRL))
 		sdsPage := uint32(c.RawSFR(SFR_SDS_PAGE))
 		sdsKey := (sdsPage&1)<<16 | (sdsPage>>1)<<8 | uint32(c.RawSFR(SFR_SDS_REG)) // sdsID | page | reg
-		dev := uint32(c.RawSFR(SFR_SMI_DEV)) & 0x1F
+		dev := uint32(c.RawSFR(SFR_SMI_DEV)) >> 3
 		smiReg := uint32(c.RawSFR(SFR_SMI_REG_H))<<8 | uint32(c.RawSFR(SFR_SMI_REG_L))
 		val16 := uint16(c.RawSFR(SFR_DATA_8))<<8 | uint16(c.RawSFR(SFR_DATA_0))
 		set16 := func(v uint16) {
@@ -334,6 +344,7 @@ func (a *ASIC) AttachSFRs(cpu *mcs51.CPU) {
 
 		case ExecWriteSDS:
 			a.SDSRegs[sdsKey] = val16
+			a.refreshSDSLane(sdsPage)
 
 		case ExecReadSMI:
 			set16(a.readPHY(uint32(c.RawSFR(SFR_DATA_16))&0x1F, dev, smiReg))
@@ -398,6 +409,9 @@ func (a *ASIC) writePHY(phyID, dev, reg uint32, val uint16) {
 	if dev == 31 && reg == 0xB820 && (val&(1<<4)) != 0 {
 		a.PHYRegs[(phyID<<24)|(31<<16)|0xB800] |= (1 << 6)
 	}
+	if phyID < CPUPort {
+		a.refreshPortStatus(uint8(phyID))
+	}
 }
 
 // ReadReg reads a 32-bit Switchcore register.
@@ -435,10 +449,19 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 			key := (sdsID << 16) | (page << 8) | sdsReg
 			if (val & 0x4000) != 0 {
 				a.SDSRegs[key] = uint16(a.Regs[RegSDSIndacsWD])
+				a.refreshSDSLane(sdsID)
 			} else {
 				a.Regs[RegSDSIndacsRD] = uint32(a.SDSRegs[key])
 			}
 			a.Regs[RegSDSIndacsCmd] = val &^ 0x8000
+		}
+
+	case RegSMIPortMask:
+		a.refreshAllFrontPorts()
+
+	case RegSDSModeSel:
+		for lane := range uint32(2) {
+			a.refreshSDSLane(lane)
 		}
 
 	case RegI2CCtrl:

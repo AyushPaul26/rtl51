@@ -18,7 +18,7 @@ type Attachment struct {
 	RXDrops atomic.Uint64
 }
 
-// Attach registers an external endpoint on chip port p and brings its link up.
+// Attach registers an external endpoint on chip port p and brings its link up (when valid and admin-enabled).
 func (s *SoC) Attach(port uint8) *Attachment {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -26,7 +26,7 @@ func (s *SoC) Attach(port uint8) *Attachment {
 	if int(port) < len(s.attachments) {
 		s.attachments[port] = att
 	}
-	s.setLinkLocked(port, true)
+	s.ASIC.SetPortAttached(port, true)
 	return att
 }
 
@@ -37,30 +37,14 @@ func (s *SoC) Detach(port uint8) {
 	if int(port) < len(s.attachments) {
 		s.attachments[port] = nil
 	}
-	s.setLinkLocked(port, false)
+	s.ASIC.SetPortAttached(port, false)
 }
 
-// setLinkLocked updates RegLinksSts (bits 9:0 LINK_STS and 25:16 MAC_LINK_STS [SDK]), RegLinksDuplex and the
-// port's speed nibble in RegLinks (ports 0-7) or RegLinks89 (ports 8-9); the CPU port stays permanently up.
-func (s *SoC) setLinkLocked(port uint8, up bool) {
-	if port == CPUPort || port >= numChipPorts {
-		return
-	}
-	bit := uint32(1) << port
-	reg, shift, speed := RegLinks, 4*uint32(port), uint32(0x5) // 2.5G
-	if port >= 8 {
-		reg, shift, speed = RegLinks89, 4*uint32(port-8), 0x6 // 10G
-	}
-	r := s.ASIC.Regs[:]
-	r[reg] &^= 0xF << shift
-	if up {
-		r[RegLinksSts] |= bit | bit<<16
-		r[RegLinksDuplex] |= bit
-		r[reg] |= speed << shift
-	} else {
-		r[RegLinksSts] &^= bit | bit<<16
-		r[RegLinksDuplex] &^= bit
-	}
+// SetPortSpeed configures the simulated link partner speed for chip port p.
+func (s *SoC) SetPortSpeed(port uint8, speed PortSpeed) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.ASIC.SetPortPeerSpeed(port, speed)
 }
 
 // SetBoard overrides the SoC's front-panel to chip-port mapping.
