@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -311,4 +312,81 @@ func TestOverrideMACOnUpdateImage(t *testing.T) {
 	if up := strings.ToUpper(body); !strings.Contains(up, wantUpper) && !strings.Contains(up, strings.ReplaceAll(wantUpper, ":", "-")) {
 		t.Fatalf("/info.cgi missing overridden MAC %s:\n%s", wantUpper, body)
 	}
+}
+
+func TestRebootCGIRecoversCleanly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	soc, serialLog, bridge := bootBridge(t, swtg118)
+	runCPUs(t, soc)
+
+	w := newProxyWebClient(t, bridge)
+	w.login()
+
+	// Exercise the Web UI before reboot so NIC rings, L2 table, MIB counters, and XDATA session state are populated.
+	for range 10 {
+		if body := w.get("/info.cgi"); !strings.Contains(strings.ToLower(body), "</html>") {
+			t.Fatalf("pre-reboot /info.cgi truncated:\n%s", body)
+		}
+	}
+	parsePort1Stats := func(body string) (txGood, rxGood uint64) {
+		t.Helper()
+		row := portCGIRow(body, "Port 1")
+		cols := strings.Split(row, "|")
+		if len(cols) < 6 {
+			t.Fatalf("unexpected Port 1 stats row %q in:\n%s", row, body)
+		}
+		var err error
+		if txGood, err = strconv.ParseUint(cols[3], 10, 64); err != nil {
+			t.Fatalf("parse Port 1 TxGood %q: %v", cols[3], err)
+		}
+		if rxGood, err = strconv.ParseUint(cols[5], 10, 64); err != nil {
+			t.Fatalf("parse Port 1 RxGood %q: %v", cols[5], err)
+		}
+		return txGood, rxGood
+	}
+	preStats := w.get("/port.cgi?page=stats")
+	preTx, preRx := parsePort1Stats(preStats)
+	if preTx == 0 || preRx == 0 {
+		t.Fatalf("expected non-zero pre-reboot Port 1 counters, got tx=%d rx=%d", preTx, preRx)
+	}
+
+	// Trigger a software reboot via POST /reboot.cgi and wait for the switch to reset and finish rebooting.
+	if body := w.post("/reboot.cgi", "cmd=reboot"); !strings.Contains(strings.ToLower(body), "reboot") {
+		t.Fatalf("unexpected POST /reboot.cgi response:\n%s", body)
+	}
+	waitFor(t, 15*time.Second, "chip soft reset", func() bool {
+		return soc.ResetCount() >= 1
+	})
+	waitFor(t, 30*time.Second, "second uboot prompt after reboot", func() bool {
+		return strings.Count(serialLog.String(), "Please input uboot password") >= 2
+	})
+
+	// Re-authenticate after reboot (old XDATA session was cleared) and verify clean HTTP, MIB, and L2 recovery.
+	var infoBody string
+	waitFor(t, 15*time.Second, "post-reboot HTTP ready", func() bool {
+		if _, _, err := w.fetch(http.MethodPost, "/login.cgi", "username=admin&password=admin&language=EN&Response=f6fdffe48c908deb0f4c3bd36c032e72"); err != nil {
+			return false
+		}
+		status, body, err := w.fetch(http.MethodGet, "/info.cgi", "")
+		if err != nil || status != http.StatusOK || !strings.Contains(strings.ToLower(body), "</html>") {
+			return false
+		}
+		infoBody = body
+		return true
+	})
+	if !strings.Contains(infoBody, soc.Info.IP.String()) {
+		t.Fatalf("post-reboot /info.cgi missing switch IP %s:\n%s", soc.Info.IP, infoBody)
+	}
+	postStats := w.get("/port.cgi?page=stats")
+	postTx, postRx := parsePort1Stats(postStats)
+	if postTx == 0 || postRx == 0 || postTx >= preTx || postRx >= preRx {
+		t.Fatalf("expected reset post-reboot Port 1 counters below pre-reboot (pre tx=%d rx=%d, post tx=%d rx=%d)",
+			preTx, preRx, postTx, postRx)
+	}
+	if resyncs := soc.NIC.TXResyncs(); resyncs != 0 {
+		t.Fatalf("NIC TXResyncs = %d across reboot, want 0", resyncs)
+	}
+	checkMacFwdTable(t, newWebClient(t, bridge, bridge.SwitchIP().String()), bridge.HostMAC())
 }

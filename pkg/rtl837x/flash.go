@@ -90,6 +90,11 @@ func NewFlashController(rawImage []byte, info firmware.ImageInfo, commonCode *[0
 	return fc, nil
 }
 
+// Reset clears volatile SPI flash controller state while preserving flash contents, UID, and OTP.
+func (fc *FlashController) Reset() {
+	fc.StatusReg = 0
+}
+
 // AttachSFRs hooks the SPI flash SFRs (0x80) onto the DW8051 CPU.
 func (fc *FlashController) AttachSFRs(cpu *mcs51.CPU) {
 	cpu.SetSFRHooks(SFR_FLASH_EXEC, func(c *mcs51.CPU, addr byte) byte {

@@ -126,6 +126,13 @@ func NewSwitch(asic *ASIC) *Switch {
 	return &Switch{asic: asic}
 }
 
+// Reset clears volatile forwarding-engine timer and RLDP loop-detection state.
+func (s *Switch) Reset() {
+	s.ageTicks = 0
+	s.rldpTicks = 0
+	s.rldpSeen = 0
+}
+
 // frame is a parsed Ethernet frame; tagged includes priority tags (VID 0).
 type frame struct {
 	raw    []byte

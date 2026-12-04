@@ -84,6 +84,12 @@ const (
 	RegBondInfo       uint16 = 0x7F60
 )
 
+// RegReset (0x0024) self-clearing software reset trigger bits [SDK/PROBE].
+const (
+	ResetChipBit uint32 = 1 << 0 // full chip / SoC soft reset (SW_CHIP_RST / RESET_SOC_BIT)
+	ResetNICBit  uint32 = 1 << 2 // CPU NIC DMA ring reset (SW_NIC_RST / RESET_NIC_BIT)
+)
+
 // Port MIB counters by hardware MIB_ID [SDK rtk_stat_port_type_t / 2]. Ids 0..7, 46 and 47 are 64-bit.
 // The others are two 32-bit counters: the even SDK id in the high word (read from 0x0F64) and the odd
 // one in the low word (0x0F68).
@@ -121,6 +127,8 @@ const (
 
 // ASIC models the RTL8372/RTL8373 Switchcore registers, VLAN/L2 tables, SerDes pages, Clause 45 MDIO PHYs, and I2C PSE controller.
 type ASIC struct {
+	chipID uint32
+
 	Regs      [65536]uint32
 	VLANTable [4096]uint32
 	L2Table   [4096][3]uint32   // hashed SRAM only; the 64 CAM slots (4096..4159) are never allocated and always miss
@@ -141,6 +149,7 @@ type ASIC struct {
 	OnRegWrite  func(reg uint16, val uint32)
 	OnRegRead   func(reg uint16) (uint32, bool)
 	OnSoftReset func()
+	OnNICReset  func()
 }
 
 // NewASIC initializes the Switchcore register file with the RTL8372/RTL8373 Rev C power-on defaults
@@ -150,15 +159,39 @@ func NewASIC(chipID uint32) *ASIC {
 		chipID = 0x83730000 // RTL8373 (required by dal_rtl8373_switch_init to run rtl8373_8224_init and set CHIP_TYPE)
 	}
 	a := &ASIC{
+		chipID:  chipID,
 		SDSRegs: make(map[uint32]uint16),
 		PHYRegs: make(map[uint32]uint16),
 		PHYSRAM: make(map[uint32]uint16),
 	}
-	a.Regs[RegModelNameInfo] = chipID
+	a.initDefaults()
+	return a
+}
+
+// Reset restores all volatile switchcore registers, tables, MIB counters, PHY/SerDes state,
+// and I2C PSE registers to power-on defaults while preserving chip identity, port attachments,
+// simulated link speeds, and registered callbacks.
+func (a *ASIC) Reset() {
+	clear(a.Regs[:])
+	clear(a.VLANTable[:])
+	clear(a.L2Table[:])
+	clear(a.MIB[:])
+	clear(a.SDSRegs)
+	clear(a.PHYRegs)
+	clear(a.PHYSRAM)
+	clear(a.PSERegs[:])
+	a.highestL2Idx = 0
+	a.portAdminDisabled = 0
+	a.initDefaults()
+	a.refreshAllFrontPorts()
+}
+
+func (a *ASIC) initDefaults() {
+	a.Regs[RegModelNameInfo] = a.chipID
 	// RTL8373_CHIP_INFO_ADDR (0x000C): RL_VID (bits 31:28) = 2 (Rev C), RL_ID = 0x6818
 	a.Regs[RegChipInfo] = 0x20006818
 	// RTL8373_BOND_INFO_ADDR (0x7F60): chip_mode = 0x2 for RTL8372/8372N, 0x3 for RTL8373/8373N.
-	if chipID>>16 == 0x8372 {
+	if a.chipID>>16 == 0x8372 {
 		a.Regs[RegBondInfo] = 0x00000002
 	} else {
 		a.Regs[RegBondInfo] = 0x00000003
@@ -215,8 +248,6 @@ func NewASIC(chipID uint32) *ASIC {
 		a.PSERegs[0x21+p*2] = 0x14
 		a.PSERegs[0x22+p*2] = 0xC8
 	}
-
-	return a
 }
 
 // EncodeL2Unicast packs an RTL8373 96-bit L2 unicast LUT entry ([3]uint32 for 0x5CCC..0x5CD4).
@@ -523,10 +554,22 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 
 	switch reg {
 	case RegReset:
-		// All bits in 0x0024 (RESET_SOC_BIT bit 0, RESET_NIC_BIT bit 2, etc.) are self-clearing reset triggers.
+		// All bits in 0x0024 (ResetChipBit bit 0, ResetNICBit bit 2, etc.) are self-clearing reset triggers.
 		a.Regs[RegReset] = 0
-		if (val&1) != 0 && a.OnSoftReset != nil {
-			a.OnSoftReset()
+		switch {
+		case val&ResetChipBit != 0:
+			if a.OnSoftReset != nil {
+				a.OnSoftReset()
+			} else {
+				a.Reset()
+				if a.OnNICReset != nil {
+					a.OnNICReset()
+				}
+			}
+		case val&ResetNICBit != 0:
+			if a.OnNICReset != nil {
+				a.OnNICReset()
+			}
 		}
 
 	case RegSDSIndacsCmd:

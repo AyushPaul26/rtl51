@@ -42,12 +42,14 @@ type SoC struct {
 	SerialOut  io.Writer
 	bankStack  []byte
 
-	attachments  [numChipPorts]*Attachment
-	ingress      [numChipPorts][][]byte
-	ingressDrops [numChipPorts]uint64
-	egressDrops  [numChipPorts]uint64
-	pcap         *PcapSink
-	cpuMAC       atomic.Uint64 // 1<<48 | MAC of the last CPU-sent ARP/IPv4 frame; 0 until then
+	attachments    [numChipPorts]*Attachment
+	ingress        [numChipPorts][][]byte
+	ingressDrops   [numChipPorts]uint64
+	egressDrops    [numChipPorts]uint64
+	pcap           *PcapSink
+	cpuMAC         atomic.Uint64 // 1<<48 | MAC of the last CPU-sent ARP/IPv4 frame; 0 until then
+	lastResetCycle uint64        // CPU.Cycles at the most recent chip soft reset (0 at power-on)
+	resetCount     atomic.Uint64
 }
 
 // NewSoC initializes a complete RTL837x switch SoC from a raw firmware image slice.
@@ -88,12 +90,8 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 	s.NIC.OnTXFrame = s.handleNICTXFrame
 
 	s.CPU = mcs51.NewCPU(s.readCode)
-	s.ASIC.OnSoftReset = func() {
-		s.reloadCommonCode()
-		s.bankStack = s.bankStack[:0]
-		s.CPU.Reset()
-		s.resetSCON()
-	}
+	s.ASIC.OnNICReset = s.NIC.Reset
+	s.ASIC.OnSoftReset = s.softReset
 
 	// Hook SFR_BANK_RET (0xBB) as a hardware LIFO stack for nested Keil C51 banked calls
 	// (85 96 bb = MOV 0xBB, PSBANK pushes; 85 bb 96 = MOV PSBANK, 0xBB pops).
@@ -125,6 +123,42 @@ func (s *SoC) reloadCommonCode() {
 	if len(s.Flash.Data) >= 2+len(s.CommonCode) {
 		copy(s.CommonCode[:], s.Flash.Data[2:2+len(s.CommonCode)])
 	}
+}
+
+// softReset performs a full chip/SoC soft reset while preserving Flash.Data (NVRAM edits),
+// active port attachments, simulated link speeds, and monotonic CPU.Cycles.
+// Caller must hold stateMu (invoked synchronously from CPU.Step inside StepBatch).
+func (s *SoC) softReset() {
+	s.reloadCommonCode()
+	s.bankStack = s.bankStack[:0]
+	s.Flash.Reset()
+	s.ASIC.Reset()
+	s.NIC.Reset()
+	s.Switch.Reset()
+	for p := range s.ingress {
+		s.ingress[p] = s.ingress[p][:0]
+	}
+	s.uartMu.Lock()
+	s.rxBuf = s.rxBuf[:0]
+	s.rxCooldown = 0
+	s.uartMu.Unlock()
+	clear(s.CPU.XDATA[:])
+	s.CPU.Reset()
+	s.resetSCON()
+	s.lastResetCycle = s.CPU.Cycles
+	s.resetCount.Add(1)
+}
+
+// CyclesSinceReset returns the number of CPU cycles executed since power-on or the most recent chip soft reset.
+func (s *SoC) CyclesSinceReset() uint64 {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.CPU.Cycles - s.lastResetCycle
+}
+
+// ResetCount returns the number of chip soft resets (RegReset ResetChipBit) executed since NewSoC.
+func (s *SoC) ResetCount() uint64 {
+	return s.resetCount.Load()
 }
 
 // resetSCON sets TI=1 so polling putchar (JNB TI, $; CLR TI; MOV SBUF, R7) never deadlocks.

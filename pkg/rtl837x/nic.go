@@ -59,6 +59,18 @@ func NewNIC(asic *ASIC) *NIC {
 	return &NIC{asic: asic}
 }
 
+// Reset clears the NIC DMA rings, queued RX frames, and ring pointers to their power-on state.
+func (n *NIC) Reset() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.rxQueue = nil
+	clear(n.rxRing[:])
+	clear(n.txRing[:])
+	n.txSlot = 0
+	n.txHead = 0
+	n.rxSeq = 0
+}
+
 // AttachSFRs hooks SFR_NIC_CTRL (0xB7) and the NIC ring registers (0x7844..0x7890).
 func (n *NIC) AttachSFRs(cpu *mcs51.CPU) {
 	cpu.SetSFRHooks(SFR_NIC_CTRL, func(c *mcs51.CPU, addr byte) byte {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -22,11 +23,17 @@ type bootOptions struct {
 	mgmtFrontPort  int
 	portSpecs      []string
 	turbo          bool
+	fastBootCycles uint64              // 0 uses defaultFastBootCycles
+	sleep          func(time.Duration) // nil uses time.Sleep
 }
 
 func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	return bootEmulatorWithContext(ctx, soc, opts)
+}
+
+func bootEmulatorWithContext(ctx context.Context, soc *rtl837x.SoC, opts bootOptions) error {
 
 	if opts.portMap != "" {
 		board, err := rtl837x.ParsePortMap(opts.portMap, soc.ASIC.Regs[rtl837x.RegModelNameInfo])
@@ -144,7 +151,12 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 	}()
 
 	const stepChunk = 25_000
-	const fastBootCycles = 130_000_000
+	const defaultFastBootCycles uint64 = 130_000_000
+	fastBootCycles := cmp.Or(opts.fastBootCycles, defaultFastBootCycles)
+	sleep := opts.sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
 	// Idle emulation is paced to real time unless -turbo or -max-cycles asks for full speed. HTTP, serial
 	// and front-port input lifts the pacing until inputBoost after the last of it.
 	const inputBoost = 100 * time.Millisecond
@@ -154,7 +166,7 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 		if paced && (bridge.Busy() || soc.InputPending()) {
 			boostUntil = time.Now().Add(inputBoost)
 		}
-		boost := soc.CPU.Cycles < fastBootCycles || bridge.Busy() || time.Now().Before(boostUntil)
+		boost := soc.CyclesSinceReset() < fastBootCycles || bridge.Busy() || time.Now().Before(boostUntil)
 		start, before := time.Now(), soc.CPU.Cycles
 		if boost {
 			soc.StepBatch(100_000)
@@ -165,15 +177,15 @@ func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
 			break
 		}
 		switch {
-		case boost:
+		case boost || soc.CyclesSinceReset() < fastBootCycles:
 		case !paced:
 			// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
-			time.Sleep(50 * time.Microsecond)
+			sleep(50 * time.Microsecond)
 		default:
 			// Sleep off the emulated time the batch covered, waking at once for new input.
 			due := start.Add(batchDuration(soc.CPU.Cycles - before))
 			for time.Now().Before(due) && ctx.Err() == nil && !bridge.Busy() && !soc.InputPending() {
-				time.Sleep(100 * time.Microsecond)
+				sleep(100 * time.Microsecond)
 			}
 		}
 	}

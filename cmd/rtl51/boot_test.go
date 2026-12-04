@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,5 +107,81 @@ func TestBatchDurationIsEmulatedTime(t *testing.T) {
 	}
 	if got := batchDuration(rtl837x.CyclesPerSecond / 4); got != 250*time.Millisecond {
 		t.Fatalf("a quarter second of cycles = %v, want 250ms", got)
+	}
+}
+
+func TestBootEmulatorRearmsFastBootAfterSoftReset(t *testing.T) {
+	// Nested DJNZ loop (~512,000 cycles, well past fastBootCycles = 150,000) followed by a chip soft
+	// reset write (RegReset <= ResetChipBit) so reset fires while the loop is actively pacing.
+	code := []byte{
+		0x7A, 0x0A, // MOV R2, #10
+		0x79, 0x64, // MOV R1, #100
+		0x78, 0x00, // MOV R0, #0
+		0xD8, 0xFE, // DJNZ R0, $
+		0xD9, 0xFA, // DJNZ R1, 0x0004
+		0xDA, 0xF6, // DJNZ R2, 0x0002
+		0x75, rtl837x.SFR_REG_ADDRH, byte(rtl837x.RegReset >> 8),
+		0x75, rtl837x.SFR_REG_ADDRL, byte(rtl837x.RegReset),
+		0x75, rtl837x.SFR_DATA_24, 0,
+		0x75, rtl837x.SFR_DATA_16, 0,
+		0x75, rtl837x.SFR_DATA_8, 0,
+		0x75, rtl837x.SFR_DATA_0, byte(rtl837x.ResetChipBit),
+		0x75, rtl837x.SFR_EXEC_GO, rtl837x.ExecWriteReg,
+		0x80, 0xFE, // SJMP $
+	}
+	raw := make([]byte, 0x80000)
+	for i := range raw {
+		raw[i] = 0xFF
+	}
+	raw[0], raw[1] = 0x00, 0x40
+	copy(raw[2:], code)
+
+	soc, err := rtl837x.NewSoC(raw, firmware.ImageInfo{Kind: firmware.ImageKindFullUnmanaged}, nil)
+	if err != nil {
+		t.Fatalf("NewSoC: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	const fastBoot uint64 = 150_000
+	var pacedBeforeReset, pacedDuringPostResetBoot, pacedAfterPostResetBoot atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		done <- bootEmulatorWithContext(ctx, soc, bootOptions{
+			fastBootCycles: fastBoot,
+			sleep: func(d time.Duration) {
+				if soc.ResetCount() == 0 {
+					pacedBeforeReset.Add(1)
+				} else if soc.CyclesSinceReset() < fastBoot {
+					pacedDuringPostResetBoot.Add(1)
+				} else {
+					pacedAfterPostResetBoot.Add(1)
+				}
+				time.Sleep(d)
+			},
+		})
+	}()
+
+	// Wait until the emulator paces, resets once, runs unpaced through the re-armed fast-boot window,
+	// and resumes pacing afterward.
+	deadline := time.Now().Add(10 * time.Second)
+	for pacedAfterPostResetBoot.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for post-reset pacing (resets=%d before=%d during=%d after=%d)",
+				soc.ResetCount(), pacedBeforeReset.Load(), pacedDuringPostResetBoot.Load(), pacedAfterPostResetBoot.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+
+	if err := <-done; err != nil {
+		t.Fatalf("bootEmulatorWithContext: %v", err)
+	}
+	if pacedBeforeReset.Load() == 0 {
+		t.Fatal("expected pacing sleeps after initial fast-boot window before reset")
+	}
+	if got := pacedDuringPostResetBoot.Load(); got != 0 {
+		t.Fatalf("paced %d times during post-reset fast-boot window, want 0", got)
 	}
 }
