@@ -106,6 +106,19 @@ const (
 	ethFCSLen = 4  // counted in octets, but not carried by emulated frames
 )
 
+// I2C_MST1_CTRL1 (RegI2CCtrl) fields [SDK] and the slaves on the bus.
+const (
+	i2cTrig     uint32 = 1 << 0 // I2C_TRIG: execute, self-clearing
+	i2cFail     uint32 = 1 << 1 // I2C_FAIL: the addressed slave did not ACK
+	i2cWrite    uint32 = 1 << 2 // RWOP: 0 = read, 1 = write
+	i2cDevShift        = 3      // DEV_ADDR, 7 bits
+	i2cDevMask         = 0x7F
+	i2cSDAShift        = 10 // SDA_OUT_SEL, 3 bits: which SDA line the transfer uses
+	i2cSDAMask         = 0x07
+	i2cNoACK    byte   = 0xFF // what a read returns when nothing drives the bus
+	pseI2CAddr  byte   = 0x0D // PSE controller
+)
+
 // ASIC models the RTL8372/RTL8373 Switchcore registers, VLAN/L2 tables, SerDes pages, Clause 45 MDIO PHYs, and I2C PSE controller.
 type ASIC struct {
 	Regs      [65536]uint32
@@ -541,10 +554,25 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 		}
 
 	case RegI2CCtrl:
-		// Bit 0: I2C_TRIG execute, Bit 2: RWOP (0=read, 1=write), RegI2CRegAddr (0x0420) = register, RegI2CData (0x0424) = data.
-		if (val & 0x01) != 0 {
+		// RegI2CRegAddr (0x0420) = register, RegI2CData (0x0424) = data.
+		if (val & i2cTrig) != 0 {
+			// The PSE controller answers at its own address and an SFP module at 0x50/0x51 on its cage's
+			// bus. Any other slave, e.g. an empty cage, does not ACK.
 			regAddr := byte(a.Regs[RegI2CRegAddr])
-			if (val & 0x04) != 0 {
+			if dev := byte(val>>i2cDevShift) & i2cDevMask; dev != pseI2CAddr {
+				data, ok := a.readSFP(dev, (val>>i2cSDAShift)&i2cSDAMask, regAddr)
+				val &^= i2cTrig | i2cFail // firmware writes back the I2C_FAIL of the previous transfer
+				if !ok {
+					data = i2cNoACK
+					val |= i2cFail
+				}
+				if (val & i2cWrite) == 0 {
+					a.Regs[RegI2CData] = uint32(data)
+				}
+				a.Regs[RegI2CCtrl] = val
+				break
+			}
+			if (val & i2cWrite) != 0 {
 				data := byte(a.Regs[RegI2CData])
 				switch regAddr {
 				case 0x14: // Port Enable mask (bits 3..0 = ports 0..3; bit 6 = write commit strobe)
@@ -562,7 +590,7 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 				}
 				a.Regs[RegI2CData] = uint32(data)
 			}
-			a.Regs[RegI2CCtrl] = val &^ 1
+			a.Regs[RegI2CCtrl] = val &^ (i2cTrig | i2cFail)
 		}
 
 	case RegStatGet:

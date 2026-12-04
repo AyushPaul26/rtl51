@@ -109,6 +109,28 @@ func TestSirivisionWebUI(t *testing.T) {
 	checkMacFwdTable(t, dialWebClient(t, bridge, bridge.SwitchIP().String()), bridge.HostMAC())
 }
 
+func TestTransceiverPageShowsAttachedSFPModule(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots firmware")
+	}
+	soc, _, bridge := bootBridge(t, "../../firmwares/HRRF_V200.2.5_ZX310S-4T2XH_0422.bin")
+	runCPUs(t, soc)
+	w := newWebClient(t, bridge, soc.Info.IP.String())
+	if body := w.get("/transceiver.cgi"); !strings.Contains(body, "Unknown") {
+		t.Fatalf("empty cage rendered module data:\n%s", body)
+	}
+	soc.Attach(8) // Port 6: the SFP+ cage on SerDes 1
+	waitFor(t, 30*time.Second, "the module on /transceiver.cgi", func() bool {
+		body := w.get("/transceiver.cgi")
+		for _, want := range []string{"SFP/SFP+", "LC", "10G Base-SR", "MultiMode", "850nm", "RTL51", "SFP-10G-SR", "EMU0000000000001"} {
+			if !strings.Contains(body, want) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 func TestHasivoPoEWebUI(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots firmware")
