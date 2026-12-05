@@ -4,9 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/brennoo/rtl51?display_name=tag)](https://github.com/brennoo/rtl51/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Pure-Go SoC & L2 switch emulator for Realtek **RTL8372 / RTL8372N / RTL8373** 2.5GbE/10GbE switches.
+Many inexpensive 2.5GbE/10GbE managed switches (HRUI, Horaco, Hasivo, Sirivision, and similar OEM boxes) are built around a Realtek **RTL8372 / RTL8372N / RTL8373** switch ASIC controlled by an on-die **8051** microcontroller.
 
-Boot unmodified vendor/open-source DW8051 firmware (HRUI, Horaco, Hasivo, Sirivision, RTLPlayground, and compatible OEM builds) on your laptop in ~2 seconds — serial console, Web UI, L2 switching fabric, UDP port tunnels, and Wireshark `pcapng` capture included. Zero root, zero TAP devices, zero hardware.
+**`rtl51`** emulates the CPU, flash, and L2 switching fabric in pure Go so you can boot unmodified `.bin` files firmware on your laptop — Web UI, serial CLI, virtual cabling, and Wireshark capture included. No root, no TAP devices, no hardware required.
 
 ![rtl51 booting firmware and serving the switch Web UI](demo.gif)
 
@@ -33,7 +33,7 @@ Grab a prebuilt binary from [Releases](https://github.com/brennoo/rtl51/releases
 git clone https://github.com/brennoo/rtl51.git && cd rtl51
 go build ./cmd/rtl51
 
-# Grab an RTLPlayground image (or any vendor image listed in firmwares/firmwares.txt)
+# Grab an RTLPlayground image (or any image listed in firmwares/firmwares.txt)
 curl -fL -o firmwares/rtlplayground_v0_1_alpha_5_8c_1s.bin \
   https://github.com/RTLPlayground/firmware/releases/download/v0_1_alpha/rtlplayground_v0_1_alpha_5_8c_1s.bin
 
@@ -70,7 +70,7 @@ Once booted:
 
 ### Multi-Switch Labs & Wireshark Capture
 
-Attach front-panel ports to UDP datagram tunnels (GNS3/QEMU `NIO_UDP` wire format — 1 datagram = 1 raw Ethernet frame, works with Scapy or another `rtl51` instance) and dump every port + the `0x8899`-tagged CPU interface (`cpu9`) to `pcapng`:
+Cable emulated switches together over localhost UDP and capture traffic across all ports in Wireshark:
 
 ```bash
 # Cable port 2 on Switch A to port 2 on Switch B and capture Switch A's fabric
@@ -81,15 +81,16 @@ Attach front-panel ports to UDP datagram tunnels (GNS3/QEMU `NIO_UDP` wire forma
   -port 2=127.0.0.1:10002,peer=127.0.0.1:10001 ./firmwares/SWTG118AS-v2.0.bin
 ```
 
-Use `-mac <addr>` to assign distinct hardware MACs when booting multiple copies of the same image, `speed=<rate>` on `-port` to cap negotiated link speed, `-portmap 4,5,6,7,8,3` / `-mgmt-port <N>` for custom board layouts, and `-turbo` to run unpaced.
+## Architecture & Scope
 
-## What's Emulated
+| Package | Role | Highlights |
+| :--- | :--- | :--- |
+| `pkg/mcs51` | 8051 CPU | DW8051 core, 32-bank code banking, timers 0–2, `CKCON`, idle mode, 2-level IRQ preemption |
+| `pkg/rtl837x` | Switch SoC | L2 forwarding (VLAN, RSTP, LACP, IGMP, RLDP), MIB counters, SPI flash + OTP, MDIO/SerDes, mock PoE & SFP+ DDM, soft reset, `pcapng` capture |
+| `pkg/netbridge` | Host networking | User-space gVisor TCP/IP stack, Web UI HTTP proxy, localhost UDP port tunnels |
+| `pkg/firmware` | Image tools | Auto-detects chip/board/IP/passwords, fixes checksums, boots web-upgrade `.bin` files without a full SPI dump |
 
-- **`pkg/mcs51`** — Instruction-level DW8051 core, 32-bank Keil C51 / SDCC code banking (`PSBANK` / `0xBB` hardware LIFO), `MOV Direct, Direct` operand ordering, Timers 0/1/2, `PCON` idle wake, and 2-level `IP` interrupt preemption.
-- **`pkg/rtl837x`** — Copy-on-write SPI NOR flash with automatic `0x48` Security Register calibration (`v1`, `v2-algo1`, `sirivision`); 4096-entry VLAN & L2 SRAM tables with learning/aging; L2 forwarding engine (802.1Q, STP/RSTP, LACP/LAG, IGMP/MLD CPU trapping & multicast forwarding, RLDP loop detection, port isolation); per-port MIB traffic & drop counters; Clause 45 MDIO & SerDes link/auto-negotiation state; mock I2C PoE PSE & SFF-8472 SFP+ EEPROM/DDM; chip & NIC soft reset; CPU NIC DMA (`0x8899` tags); per-port `pcapng` writer.
-- **`pkg/netbridge`** — In-process gVisor `netstack` auto-learning the switch IP (across static & DHCP changes), HTTP proxy for the Web UI, and UDP port tunnels.
-- **`pkg/firmware`** — Content-based image inspector (including `RTLPlayground` board descriptors), checksum patcher, and standalone web-upgrade `.bin` unpacker (synthesizes a 2 MB flash image + interrupt vector stubs in memory so update files boot without a SPI dump).
-- **Not emulated** — Cycle-exact DW8051/peripheral timing (`CKCON`, wait states, baud-rate delays), RMON size-bucket & physical error MIB counters, hardware ACLs (beyond the LACP trap rule), L2 CAM overflow slots, ASIC-autonomous IGMP snooping, and QoS/rate-limiting.
+**Not emulated:** sub-instruction bus/baud delays, RMON size-bucket & physical error counters, general hardware ACLs, L2 CAM overflow slots, autonomous ASIC IGMP snooping, and QoS/rate limiting.
 
 ## Reference Firmwares
 
@@ -103,10 +104,14 @@ go test ./...
 go test -race -short ./...
 ```
 
-The test suite boots the reference firmware images end-to-end and verifies Web UI & JSON endpoints, IP/DHCP changes, port link/speed config, MIB counters, SFP+ DDM, soft reset, VLANs, STP, LACP, IGMP, RLDP, UDP port tunnels, and `pcapng` output.
+Integration tests boot the reference images end-to-end to exercise the Web UI, L2 protocols (VLAN, RSTP, LACP, IGMP, RLDP), MIB counters, soft reset, UDP tunnels, and `pcapng` capture.
 
 ## License & Credits
 
-- **`rtl51` source code** is released under the [MIT License](LICENSE).
-- **Firmware binaries** aren't in this repo and aren't mine; they belong to their respective vendors and authors under their own licenses.
-- **Credits**: Builds on foundational RTL837x firmware, register, flash layout, and OTP (`encuid` / `encuid2`) reverse-engineering work from [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS), [JiaY-shi/rtl83xx](https://github.com/JiaY-shi/rtl83xx), and the ServeTheHome community, as well as board port profiles from [logicog/RTLPlayground](https://github.com/logicog/RTLPlayground) (MIT).
+- **Source code:** [MIT License](LICENSE).
+- **Firmware binaries:** Not included in this repository; all firmware belongs to its respective vendors and authors.
+- **Credits:**
+  - [up-n-atom/SWTG118AS](https://github.com/up-n-atom/SWTG118AS) — foundational re work: flash layout, register map, and SPI OTP (`encuid` / `encuid2`)
+  - [JiaY-shi/rtl83xx](https://github.com/JiaY-shi/rtl83xx) — RTL837x switchcore and peripheral documentation
+  - [logicog/RTLPlayground](https://github.com/logicog/RTLPlayground) — open-source firmware and board port profiles (MIT)
+  - The [ServeTheHome](https://forums.servethehome.com/) community — OEM hardware teardowns and firmware dumps
