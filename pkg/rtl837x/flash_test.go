@@ -59,6 +59,22 @@ func TestFlashWritesNeedWriteEnable(t *testing.T) {
 	}
 }
 
+func TestFlashWritesReachCommonCodeOnlyAfterReset(t *testing.T) {
+	s := newLoopSoC(t)
+	running := s.readCode(0)
+	flashOp(s, 0x18, SPICmdWriteEnable, 0, 0)
+	flashOp(s, 0x08, SPICmdSectorErase, 0, 0)
+	flashOp(s, 0x18, SPICmdWriteEnable, 0, 0)
+	flashOp(s, 0x09, SPICmdPageProgram, 2, 0x12) // flash offset 2 is CODE 0x0000
+	if got := s.readCode(0); got != running {
+		t.Fatalf("CODE 0x0000 = 0x%02X while running, want 0x%02X until reset", got, running)
+	}
+	s.softReset()
+	if got := s.readCode(0); got != 0x12 {
+		t.Fatalf("CODE 0x0000 = 0x%02X after reset, want 0x12 from flash", got)
+	}
+}
+
 func TestFlashBlockAndChipErase(t *testing.T) {
 	s := newLoopSoC(t)
 	fc := s.Flash

@@ -69,7 +69,7 @@ func NewSoC(rawImage []byte, info firmware.ImageInfo, serialOut io.Writer) (*SoC
 		SerialOut: serialOut,
 	}
 
-	flashCtrl, err := NewFlashController(rawImage, info, &s.CommonCode)
+	flashCtrl, err := NewFlashController(rawImage, info)
 	if err != nil {
 		return nil, err
 	}

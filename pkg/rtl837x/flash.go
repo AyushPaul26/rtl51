@@ -54,19 +54,17 @@ const (
 // FlashController emulates the RTL837x SPI NOR flash controller + 64-bit Unique ID + 1KB OTP Security Sector.
 // All writes mutate only the in-memory copy-on-write buffer.
 type FlashController struct {
-	Data       []byte
-	UID        [8]byte
-	OTP        [1024]byte
-	StatusReg  byte
-	CommonCode *[0x4000]byte
-	unhandled  map[[3]byte]bool // unmodelled commands already logged
+	Data      []byte
+	UID       [8]byte
+	OTP       [1024]byte
+	StatusReg byte
+	unhandled map[[3]byte]bool // unmodelled commands already logged
 }
 
 // NewFlashController creates an in-memory copy-on-write FlashController and pre-populates the UID and OTP Security Sector.
-func NewFlashController(rawImage []byte, info firmware.ImageInfo, commonCode *[0x4000]byte) (*FlashController, error) {
+func NewFlashController(rawImage []byte, info firmware.ImageInfo) (*FlashController, error) {
 	fc := &FlashController{
-		Data:       bytes.Clone(rawImage),
-		CommonCode: commonCode,
+		Data: bytes.Clone(rawImage),
 	}
 	for i := range fc.OTP {
 		fc.OTP[i] = 0xFF
@@ -214,7 +212,6 @@ func (fc *FlashController) execCommand(cpu *mcs51.CPU) {
 				idx := int(addr) + i
 				if idx >= 0 && idx < len(fc.Data) {
 					fc.Data[idx] &= in[i]
-					fc.syncCommonCode(idx, fc.Data[idx])
 				}
 			}
 		case SPICmdProgSecReg:
@@ -283,7 +280,6 @@ func (fc *FlashController) erase(base, n int) {
 	}
 	for idx := base; idx < base+n && idx < len(fc.Data); idx++ {
 		fc.Data[idx] = 0xFF
-		fc.syncCommonCode(idx, 0xFF)
 	}
 	fc.StatusReg &^= 0x03
 }
@@ -299,10 +295,4 @@ func (fc *FlashController) logUnhandled(tconf, cmdW, cmdR byte) {
 	}
 	fc.unhandled[key] = true
 	log.Printf("[rtl51] unhandled flash command: TCONF=0x%02X CMD=0x%02X CMD_R=0x%02X", tconf, cmdW, cmdR)
-}
-
-func (fc *FlashController) syncCommonCode(flashIdx int, val byte) {
-	if fc.CommonCode != nil && flashIdx >= 2 && flashIdx < 2+0x4000 {
-		fc.CommonCode[flashIdx-2] = val
-	}
 }
