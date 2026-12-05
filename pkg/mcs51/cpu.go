@@ -88,6 +88,8 @@ type CPU struct {
 
 	// Interrupt service priority tracking (bit 0 = low prio active, bit 1 = high prio active)
 	irqActiveMask byte
+	// serialTIPending latches a one-shot UART TX interrupt when SBUF is written.
+	serialTIPending bool
 }
 
 // NewCPU creates and resets a DW8051 CPU instance.
@@ -103,6 +105,7 @@ func NewCPU(codeReader CodeBankReader) *CPU {
 func (c *CPU) Reset() {
 	c.PC = VecReset
 	c.irqActiveMask = 0
+	c.serialTIPending = false
 	clear(c.IRAM[:])
 	clear(c.SFR[:])
 	c.SFR[SFR_SP-0x80] = 0x07
@@ -131,6 +134,11 @@ func (c *CPU) RawSFR(addr byte) byte {
 // SetRawSFR sets the raw backing byte for an SFR without invoking write hooks.
 func (c *CPU) SetRawSFR(addr, val byte) {
 	c.SFR[addr-0x80] = val
+}
+
+// SetSerialTIPending sets or clears the latched one-shot UART TX interrupt flag.
+func (c *CPU) SetSerialTIPending(v bool) {
+	c.serialTIPending = v
 }
 
 func (c *CPU) updateParity() {
@@ -488,10 +496,18 @@ func (c *CPU) tryDispatchPriorityLevel(ie, prioMask byte, highPrio bool) bool {
 		c.dispatchISR(VecTimer1, highPrio)
 		return true
 	}
-	// 4: ES (IE.4, SCON.0 RI — TX uses polling in HRUI firmware, only trigger serial ISR on RI)
-	if (mask&(1<<4)) != 0 && (scon&(1<<0)) != 0 {
-		c.dispatchISR(VecSerial, highPrio)
-		return true
+	// 4: ES (IE.4, SCON.0 RI; plus one-shot SCON.1 TI only when explicitly latched via SetSerialTIPending,
+	// preserving polling-only TX for HRUI/vendor firmwares that never latch serialTIPending).
+	if (mask & (1 << 4)) != 0 {
+		if (scon & (1 << 0)) != 0 {
+			c.dispatchISR(VecSerial, highPrio)
+			return true
+		}
+		if c.serialTIPending && (scon&(1<<1)) != 0 {
+			c.serialTIPending = false
+			c.dispatchISR(VecSerial, highPrio)
+			return true
+		}
 	}
 	// 5: ET2 (IE.5, T2CON.7 TF2 or T2CON.6 EXF2)
 	if (mask&(1<<5)) != 0 && (t2con&0xC0) != 0 {
@@ -502,6 +518,7 @@ func (c *CPU) tryDispatchPriorityLevel(ie, prioMask byte, highPrio bool) bool {
 }
 
 func (c *CPU) dispatchISR(vec uint16, highPrio bool) {
+	c.SFR[SFR_PCON-0x80] &^= 0x01 // Any enabled interrupt wakes the CPU from Idle Mode (PCON.0).
 	if highPrio {
 		c.irqActiveMask |= 0x02
 	} else {

@@ -66,12 +66,18 @@ func bootImage(t *testing.T, raw []byte, info firmware.ImageInfo) (*rtl837x.SoC,
 	if err != nil {
 		t.Fatalf("NewSoC: %v", err)
 	}
-	for range 2500 {
-		soc.StepBatch(50_000)
+	prompts := bootPrompts
+	maxBatches, batchSize, settleBatches := 2500, 50_000, 50
+	if info.Kind == firmware.ImageKindFullRTLPlayground {
+		prompts = []string{"\n> "}
+		maxBatches, batchSize, settleBatches = 600, 250_000, 0
+	}
+	for range maxBatches {
+		soc.StepBatch(batchSize)
 		out := log.String()
-		if slices.ContainsFunc(bootPrompts, func(p string) bool { return strings.Contains(out, p) }) {
-			for range 50 {
-				soc.StepBatch(50_000)
+		if slices.ContainsFunc(prompts, func(p string) bool { return strings.Contains(out, p) }) {
+			for range settleBatches {
+				soc.StepBatch(batchSize)
 			}
 			return soc, log
 		}

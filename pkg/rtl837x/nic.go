@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/brennoo/rtl51/pkg/mcs51"
 )
@@ -38,14 +39,15 @@ func isControlFrame(eth []byte) bool {
 
 // NIC emulates the RTL8372/RTL8373 CPU port ring buffer DMA engine and Realtek 0x8899 frame tagger.
 type NIC struct {
-	mu      sync.Mutex
-	asic    *ASIC
-	rxQueue [][]byte
-	rxRing  [NICRXRingBytes]byte
-	txRing  [NICTXRingBytes]byte
-	txSlot  uint16 // consumer: next unsent slot
-	txHead  uint16 // producer: end of the furthest TX DMA write
-	rxSeq   byte
+	mu       sync.Mutex
+	asic     *ASIC
+	rxQueue  [][]byte
+	rxRing   [NICRXRingBytes]byte
+	txRing   [NICTXRingBytes]byte
+	txSlot   uint16 // consumer: next unsent slot
+	txHead   uint16 // producer: end of the furthest TX DMA write
+	rxSeq    byte
+	rxIntSts atomic.Uint32 // RegNICIntSts (0x7854), write-1-to-clear; single source of truth for RX IRQ state
 
 	txResyncs uint64
 
@@ -69,6 +71,7 @@ func (n *NIC) Reset() {
 	n.txSlot = 0
 	n.txHead = 0
 	n.rxSeq = 0
+	n.rxIntSts.Store(0)
 }
 
 // AttachSFRs hooks SFR_NIC_CTRL (0xB7) and the NIC ring registers (0x7844..0x7890).
@@ -107,6 +110,8 @@ func (n *NIC) HandleASICRead(reg uint16) (uint32, bool) {
 	defer n.mu.Unlock()
 
 	switch reg {
+	case RegNICIntSts: // 0x7854: NIC interrupt status
+		return n.rxIntSts.Load(), true
 	case RegNICRXBuffData: // 0x7874: bytes/words available in RX ring
 		if len(n.rxQueue) > 0 {
 			return uint32(len(n.rxQueue[0])), true
@@ -133,9 +138,19 @@ func (n *NIC) HandleASICWrite(reg uint16, val uint32) {
 				n.rxQueue = n.rxQueue[1:]
 				n.stageNextRXLocked()
 			}
+			if len(n.rxQueue) > 0 {
+				n.rxIntSts.Or(NICIntRXIS)
+			} else {
+				n.rxIntSts.And(^NICIntRXIS)
+			}
 			n.asic.Regs[RegNICRXCmd] = 0
 			n.mu.Unlock()
 		}
+	case RegNICIntSts: // 0x7854: write-1-to-clear interrupt status
+		n.mu.Lock()
+		n.rxIntSts.And(^val)
+		n.asic.Regs[RegNICIntSts] = 0
+		n.mu.Unlock()
 	case RegNICTXCmd: // 0x7850: transmit every packet queued since the last kick
 		if (val & 1) != 0 {
 			n.mu.Lock()
@@ -196,6 +211,19 @@ func (n *NIC) InjectRXFrame(ethFrame []byte, srcPort byte) {
 			n.stageNextRXLocked()
 		}
 	}
+	n.rxIntSts.Or(NICIntRXIS)
+}
+
+// PumpIRQ asserts External Interrupt 1 (TCON.3 / IE1) while NIC_INT_STS.RXIS is set
+// and both NIC_INT_MSK.RXIE and IE.EX1 are enabled.
+func (n *NIC) PumpIRQ(cpu *mcs51.CPU) {
+	if (n.asic.Regs[RegNICIntMsk]&NICIntRXIE) == 0 || (n.rxIntSts.Load()&NICIntRXIS) == 0 {
+		return
+	}
+	if (cpu.RawSFR(mcs51.SFR_IE) & (1 << 2)) == 0 {
+		return
+	}
+	cpu.SetRawSFR(mcs51.SFR_TCON, cpu.RawSFR(mcs51.SFR_TCON)|(1<<3))
 }
 
 func (n *NIC) stageNextRXLocked() {

@@ -561,3 +561,15 @@ func TestProxyDynamicDefaultReferer(t *testing.T) {
 		t.Fatalf("expected queued request Referer http://10.20.30.40/, got:\n%s", res.got)
 	}
 }
+
+func TestNormalizeHTTPHeadersPreservesSessionCookie(t *testing.T) {
+	swIP := netip.MustParseAddr("192.168.10.247")
+	raw := "GET /information.json HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nCookie: session=0123456789abcdef\r\nUser-Agent: test\r\n\r\n"
+	got, err := readAndNormalizeHTTPRequest(strings.NewReader(raw), swIP)
+	if err != nil {
+		t.Fatalf("readAndNormalizeHTTPRequest: %v", err)
+	}
+	if !bytes.Contains(got, []byte("Cookie: session=0123456789abcdef\r\n")) {
+		t.Fatalf("RTLPlayground session cookie was not preserved:\n%s", got)
+	}
+}

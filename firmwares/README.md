@@ -17,3 +17,5 @@
 | `HRRF_V200.2.5_ZX310S-4T2XH_0422.bin` | `update` | HRUI V200.2.5 4+2 port (`v2-algo1`, `transceiver.cgi`, `savecfg.cgi`) |
 | `HRRF_V200.1.31_ZX310S-4T2XT_0202_en.bin` | `update` | HRUI ZX310S-4T2XT V200.1.31 4+2 port (`v2-algo1`) |
 | `Hasivo-PoE-e59d1282.bin` | `update` | Hasivo PoE 4+2 port (`v1` OTP, `Hs2021cfgmg` login, `pse_system.cgi`, `pse_port.cgi`, `timed_reboot.cgi`) |
+| `rtlplayground_v0_1_alpha_4c_2s.bin` | `full-rtlplayground` | Open-source RTLPlayground v0.1 alpha 4+2 port RTL8372 (`115200` baud CLI, JSON API) |
+| `rtlplayground_v0_1_alpha_5_8c_1s.bin` | `full-rtlplayground` | Open-source RTLPlayground v0.1 alpha 8+1 port RTL8373 (`115200` baud CLI, JSON API) |

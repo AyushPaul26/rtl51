@@ -1,6 +1,7 @@
 package rtl837x
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -38,6 +39,12 @@ var (
 
 // DefaultBoard returns the board profile for a firmware image by signature, falling back to the chip default.
 func DefaultBoard(info firmware.ImageInfo) BoardProfile {
+	if len(info.BoardPortMap) > 0 {
+		return BoardProfile{
+			Name:        cmp.Or(info.BoardName, "rtlplayground"),
+			FrontToChip: slices.Clone(info.BoardPortMap),
+		}
+	}
 	if info.Header != nil {
 		switch info.Header.PayloadSum {
 		case 0x0477CC16: // Hasivo PoE

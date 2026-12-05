@@ -265,6 +265,36 @@ func TestSFRSMIDevDecoding(t *testing.T) {
 	if got != 0x0DE0 {
 		t.Fatalf("MMD 7 read = 0x%04X, want 0x0DE0", got)
 	}
+
+	// Port 8 is selected via SFR_SMI_DEV bit 0 (not stale SFR_DATA_24 bit 0) [SDK/RP].
+	codePort8 := []byte{0x75, SFR_EXEC_GO, ExecWriteSMI, 0x75, SFR_EXEC_GO, ExecWriteSMI}
+	cpu8 := mcs51.NewCPU(func(pc uint16) byte { return codePort8[pc] })
+	a.AttachSFRs(cpu8)
+	cpu8.SetRawSFR(SFR_SMI_REG_H, 0x00)
+	cpu8.SetRawSFR(SFR_SMI_REG_L, 0x20)
+	// Stale SFR_DATA_24=0x01 with SFR_SMI_DEV bit 0 clear must NOT write to port 8.
+	cpu8.SetRawSFR(SFR_DATA_24, 0x01)
+	cpu8.SetRawSFR(SFR_SMI_DEV, 0x3A) // MMD 7, port 8 bit clear
+	cpu8.SetRawSFR(SFR_SMI_PHYMASK, 1<<3)
+	cpu8.SetRawSFR(SFR_DATA_8, 0x12)
+	cpu8.SetRawSFR(SFR_DATA_0, 0x34)
+	cpu8.Step()
+	if got := a.PHYRegs[(3<<24)|(7<<16)|0x0020]; got != 0x1234 {
+		t.Fatalf("port 3 MMD 7 reg 0x0020 = 0x%04X, want 0x1234", got)
+	}
+	if got := a.PHYRegs[(8<<24)|(7<<16)|0x0020]; got != 0 {
+		t.Fatalf("stale SFR_DATA_24 leaked into port 8: reg 0x0020 = 0x%04X, want 0", got)
+	}
+	// Setting SFR_SMI_DEV bit 0 targets port 8.
+	cpu8.SetRawSFR(SFR_DATA_24, 0x00)
+	cpu8.SetRawSFR(SFR_SMI_DEV, 0x3B) // MMD 7, port 8 bit set
+	cpu8.SetRawSFR(SFR_SMI_PHYMASK, 0x00)
+	cpu8.SetRawSFR(SFR_DATA_8, 0x56)
+	cpu8.SetRawSFR(SFR_DATA_0, 0x78)
+	cpu8.Step()
+	if got := a.PHYRegs[(8<<24)|(7<<16)|0x0020]; got != 0x5678 {
+		t.Fatalf("port 8 MMD 7 reg 0x0020 = 0x%04X, want 0x5678", got)
+	}
 }
 
 func TestSimulatedPeerSpeedAndParsePortSpeed(t *testing.T) {

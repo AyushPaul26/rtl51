@@ -183,6 +183,7 @@ func (s *SoC) readCode(pc uint16) byte {
 
 func (s *SoC) attachUARTSFRs() {
 	s.resetSCON()
+	irqDrivenTX := s.Info.SerialIRQDrivenTX
 
 	s.CPU.SetSFRHooks(mcs51.SFR_SCON, nil, func(c *mcs51.CPU, addr, val byte) {
 		old := c.RawSFR(mcs51.SFR_SCON)
@@ -193,16 +194,26 @@ func (s *SoC) attachUARTSFRs() {
 			s.rxCooldown = 2000
 			s.uartMu.Unlock()
 		}
+		if irqDrivenTX {
+			if (val & 0x02) == 0 {
+				c.SetSerialTIPending(false)
+			}
+			c.SetRawSFR(mcs51.SFR_SCON, val)
+			return
+		}
 		c.SetRawSFR(mcs51.SFR_SCON, val|0x02)
 	})
 
 	s.CPU.SetSFRHooks(mcs51.SFR_SBUF, nil, func(c *mcs51.CPU, addr, val byte) {
 		c.SetRawSFR(mcs51.SFR_SBUF, val)
-		// Immediately transmit character and re-assert TI (SCON.1 = 1)
+		// Immediately transmit character and re-assert TI (SCON.1 = 1).
 		if s.SerialOut != nil {
 			_, _ = s.SerialOut.Write([]byte{val})
 		}
 		c.SetRawSFR(mcs51.SFR_SCON, c.RawSFR(mcs51.SFR_SCON)|0x02)
+		if irqDrivenTX {
+			c.SetSerialTIPending(true)
+		}
 	})
 }
 
@@ -248,6 +259,7 @@ func (s *SoC) StepBatch(n int) {
 	s.drainIngressLocked()
 	for range n {
 		s.pumpUARTRX()
+		s.NIC.PumpIRQ(s.CPU)
 		prev := s.CPU.Cycles
 		s.CPU.Step()
 		// Count boundaries crossed; multi-cycle instructions can skip an exact multiple.
@@ -301,8 +313,8 @@ func (s *SoC) ReadConfigIP() (ip [4]byte, dhcpPending bool, ok bool) {
 	return [4]byte{}, false, false
 }
 
-// OverrideMAC returns an in-memory copy of rawImage with its hardware MAC address at
-// ConfigMACOffset replaced by mac, leaving the input slice unmodified.
+// OverrideMAC returns an in-memory copy of rawImage with its flash hardware MAC address
+// replaced by mac, leaving the input slice unmodified.
 func OverrideMAC(rawImage []byte, info firmware.ImageInfo, mac net.HardwareAddr) ([]byte, firmware.ImageInfo, error) {
 	if len(mac) == 0 {
 		return rawImage, info, nil
@@ -310,9 +322,13 @@ func OverrideMAC(rawImage []byte, info firmware.ImageInfo, mac net.HardwareAddr)
 	if info.Kind == firmware.ImageKindFullUnmanaged {
 		return nil, info, errors.New("MAC override is not supported on unmanaged firmware images")
 	}
+	if info.Kind == firmware.ImageKindFullRTLPlayground && info.MACOffset == 0 {
+		return nil, info, errors.New("MAC override is not supported on RTLPlayground images without a flash MAC offset")
+	}
 
 	var img []byte
 	var err error
+	macOffset := firmware.ConfigMACOffset
 	if info.Kind == firmware.ImageKindUpdate {
 		img, _, err = firmware.ExpandUpdateToFull(rawImage)
 		if err != nil {
@@ -320,8 +336,11 @@ func OverrideMAC(rawImage []byte, info firmware.ImageInfo, mac net.HardwareAddr)
 		}
 	} else {
 		img = bytes.Clone(rawImage)
+		if info.MACOffset > 0 {
+			macOffset = info.MACOffset
+		}
 	}
-	if err := firmware.PatchMAC(img, mac); err != nil {
+	if err := firmware.PatchMACAt(img, macOffset, mac); err != nil {
 		return nil, info, err
 	}
 	newInfo, err := firmware.Inspect(img, info.Path)

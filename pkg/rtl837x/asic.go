@@ -36,52 +36,65 @@ const (
 
 // Key RTL8372/RTL8373 Switchcore register addresses (from rtl8373_reg_definition.h & rtl837x_regs.h).
 const (
-	RegModelNameInfo  uint16 = 0x0004
-	RegChipInfo       uint16 = 0x000C
-	RegReset          uint16 = 0x0024
-	RegGPIOIn0        uint16 = 0x0044
-	RegGPIOIn1        uint16 = 0x0048
-	RegTMResult       uint16 = 0x0340
-	RegSDSIndacsCmd   uint16 = 0x03F8
-	RegSDSIndacsRD    uint16 = 0x03FC
-	RegSDSIndacsWD    uint16 = 0x0400
-	RegI2CCtrl        uint16 = 0x0418
-	RegI2CRegAddr     uint16 = 0x0420
-	RegI2CData        uint16 = 0x0424
-	RegSecCounter     uint16 = 0x06F4
-	RegStatReset      uint16 = 0x0F48 // bit 0: RST_GLB_MIB [SDK]
-	RegStatPortReset  uint16 = 0x0F4C // bit 4: RST_PORT_FLAG, bits 3:0: port [SDK]
-	RegStatGet        uint16 = 0x0F60 // bits 10:5: MIB_ID, bits 4:1: PORT_ID, bit 0: ACC_CMD [SDK]
-	RegStatVHigh      uint16 = 0x0F64
-	RegStatVLow       uint16 = 0x0F68
-	RegL2LearnCnt     uint16 = 0x537C
-	RegL2PortLearnCnt uint16 = 0x53AC // + 4*port
-	RegL2FlushCtrl    uint16 = 0x53D4
-	RegL2FlushMode    uint16 = 0x53DC
-	RegL2FlushXID     uint16 = 0x53E0
-	RegTblCtrl        uint16 = 0x5CAC
-	RegTblData0       uint16 = 0x5CB0
-	RegTblDataInA     uint16 = 0x5CB8
-	RegTblDataInB     uint16 = 0x5CBC
-	RegTblDataInC     uint16 = 0x5CC0
-	RegL2DataOutA     uint16 = 0x5CCC
-	RegL2DataOutB     uint16 = 0x5CD0
-	RegL2DataOutC     uint16 = 0x5CD4
-	RegSMIPortMask    uint16 = 0x6334 // bitmask of copper PHY ports polled over SMI [PROBE]
-	RegLinksSts       uint16 = 0x63E8 // bits 9:0 LINK_STS, bits 25:16 MAC_LINK_STS [SDK]
-	RegLinks          uint16 = 0x63F0 // speed nibble per port (ports 0..7)
-	RegLinks89        uint16 = 0x63F4 // speed nibble per port (ports 8..9)
-	RegLinksDuplex    uint16 = 0x63F8 // bit p: full duplex [assumed]; LACP only runs on set ports [PROBE]
-	RegLinksPause     uint16 = 0x63FC // bits 9:0 TX pause status, bits 25:16 RX pause status [PROBE]
-	RegNICRXCmd       uint16 = 0x784C
-	RegNICTXCmd       uint16 = 0x7850
-	RegNICRXBuffData  uint16 = 0x7874
-	RegCPURXCurrPkt   uint16 = 0x787C
-	RegNICTXBuffAvail uint16 = 0x7880
-	RegNICTXCurrPkt   uint16 = 0x7884
-	RegCPUTXCurrPkt   uint16 = 0x7890
-	RegSDSModeSel     uint16 = 0x7B20 // bits 4:0 SDS 0 mode, bits 9:5 SDS 1 mode [PROBE]
-	RegBondInfo       uint16 = 0x7F60
+	RegModelNameInfo   uint16 = 0x0004
+	RegChipInfo        uint16 = 0x000C
+	RegChipUUID        uint16 = 0x0010
+	RegChipLotNo       uint16 = 0x0014
+	RegReset           uint16 = 0x0024
+	RegGPIOIn0         uint16 = 0x0044
+	RegGPIOIn1         uint16 = 0x0048
+	RegTMResult        uint16 = 0x0340
+	RegSDSIndacsCmd    uint16 = 0x03F8
+	RegSDSIndacsRD     uint16 = 0x03FC
+	RegSDSIndacsWD     uint16 = 0x0400
+	RegI2CCtrl         uint16 = 0x0418
+	RegI2CRegAddr      uint16 = 0x0420
+	RegI2CData         uint16 = 0x0424
+	RegSecCounter      uint16 = 0x06F4
+	RegStatReset       uint16 = 0x0F48 // bit 0: RST_GLB_MIB [SDK]
+	RegStatPortReset   uint16 = 0x0F4C // bit 4: RST_PORT_FLAG, bits 3:0: port [SDK]
+	RegStatGet         uint16 = 0x0F60 // bits 10:5: MIB_ID, bits 4:1: PORT_ID, bit 0: ACC_CMD [SDK]
+	RegStatVHigh       uint16 = 0x0F64
+	RegStatVLow        uint16 = 0x0F68
+	RegRandNum0        uint16 = 0x107C // hardware RNG output low word (triggered by RegRLDPCtrl bit 3) [RP]
+	RegRandNum1        uint16 = 0x1080 // hardware RNG output high word [RP]
+	RegMACL2PortMaxLen uint16 = 0x1250 // + (port << 8), bits 13:0: max L2 frame length [RP]
+	RegL2LearnCnt      uint16 = 0x537C
+	RegL2PortLearnCnt  uint16 = 0x53AC // + 4*port
+	RegL2FlushCtrl     uint16 = 0x53D4
+	RegL2FlushMode     uint16 = 0x53DC
+	RegL2FlushXID      uint16 = 0x53E0
+	RegTblCtrl         uint16 = 0x5CAC
+	RegTblData0        uint16 = 0x5CB0
+	RegTblDataInA      uint16 = 0x5CB8
+	RegTblDataInB      uint16 = 0x5CBC
+	RegTblDataInC      uint16 = 0x5CC0
+	RegL2DataOutA      uint16 = 0x5CCC
+	RegL2DataOutB      uint16 = 0x5CD0
+	RegL2DataOutC      uint16 = 0x5CD4
+	RegSMIPortMask     uint16 = 0x6334 // bitmask of copper PHY ports polled over SMI [PROBE]
+	RegLinksSts        uint16 = 0x63E8 // bits 9:0 LINK_STS, bits 25:16 MAC_LINK_STS [SDK]
+	RegLinks           uint16 = 0x63F0 // speed nibble per port (ports 0..7)
+	RegLinks89         uint16 = 0x63F4 // speed nibble per port (ports 8..9)
+	RegLinksDuplex     uint16 = 0x63F8 // bit p: full duplex [assumed]; LACP only runs on set ports [PROBE]
+	RegLinksPause      uint16 = 0x63FC // bits 9:0 TX pause status, bits 25:16 RX pause status [PROBE]
+	RegNICRXCmd        uint16 = 0x784C
+	RegNICTXCmd        uint16 = 0x7850
+	RegNICIntSts       uint16 = 0x7854 // bit 1: RXIS (write-1-to-clear) [RP]
+	RegNICIntMsk       uint16 = 0x7858 // bit 1: RXIE [RP]
+	RegNICRXBuffData   uint16 = 0x7874
+	RegCPURXCurrPkt    uint16 = 0x787C
+	RegNICTXBuffAvail  uint16 = 0x7880
+	RegNICTXCurrPkt    uint16 = 0x7884
+	RegCPUTXCurrPkt    uint16 = 0x7890
+	RegSDSModeSel      uint16 = 0x7B20 // bits 4:0 SDS 0 mode, bits 9:5 SDS 1 mode [PROBE]
+	RegBondInfo        uint16 = 0x7F60
+)
+
+// RegNICIntSts / RegNICIntMsk interrupt bits [RP].
+const (
+	NICIntRXIS uint32 = 1 << 1
+	NICIntRXIE uint32 = 1 << 1
 )
 
 // RegReset (0x0024) self-clearing software reset trigger bits [SDK/PROBE].
@@ -140,7 +153,8 @@ type ASIC struct {
 	// MIB holds per-port counters by hardware MIB_ID; ids without a MIB* constant above stay zero.
 	MIB [CPUPort + 1][mibIDs]uint64
 
-	highestL2Idx int // highest valid L2Table index, bounds L2 scans; maintained by putL2
+	highestL2Idx int    // highest valid L2Table index, bounds L2 scans; maintained by putL2
+	rngState     uint32 // deterministic xorshift32 backing RegRandNum0/1
 
 	portAttached      [numChipPorts]bool
 	portPeerSpeed     [numChipPorts]PortSpeed
@@ -190,11 +204,36 @@ func (a *ASIC) initDefaults() {
 	a.Regs[RegModelNameInfo] = a.chipID
 	// RTL8373_CHIP_INFO_ADDR (0x000C): RL_VID (bits 31:28) = 2 (Rev C), RL_ID = 0x6818
 	a.Regs[RegChipInfo] = 0x20006818
+	// Deterministic non-zero chip UUID, lot number, and RNG seed for RTLPlayground LAA MAC & session IDs.
+	a.Regs[RegChipUUID] = 0x52544C51
+	a.Regs[RegChipLotNo] = a.chipID >> 16
+	a.rngState = 0x52544C51
+	a.Regs[RegRandNum0] = a.rngState
+	a.Regs[RegRandNum1] = a.rngState ^ 0xA5A55A5A
 	// RTL8373_BOND_INFO_ADDR (0x7F60): chip_mode = 0x2 for RTL8372/8372N, 0x3 for RTL8373/8373N.
 	if a.chipID>>16 == 0x8372 {
 		a.Regs[RegBondInfo] = 0x00000002
 	} else {
 		a.Regs[RegBondInfo] = 0x00000003
+	}
+	// Forwarding hardware power-on defaults: all ports STP-forwarding, unisolated, full L2 learn capacity,
+	// all-port flood masks, and 1536-byte max L2 frame length. Vendor firmware overwrites these during init,
+	// whereas RTLPlayground relies on the reset defaults unless STP/isolation/limits are explicitly configured.
+	ports := uint32(ChipPortMask(a.chipID))
+	a.Regs[RegL2PortLimitAct] = 1
+	for p := range uint16(CPUPort + 1) {
+		if ports>>p&1 == 0 {
+			continue
+		}
+		a.Regs[RegMSTPState] |= 3 << (2 * p)
+		a.Regs[RegL2PortLearnLimit+4*p] = 0x1040
+		a.Regs[RegMACL2PortMaxLen+(p<<8)] = 0x0600
+		if p < CPUPort {
+			a.Regs[RegPortIsolation+4*p] = ports
+		}
+	}
+	for _, r := range []uint16{RegL2UnknUCFloodMsk, RegL2UnknMCFloodMsk, RegIPv4UnknMCFloodMsk, RegIPv6UnknMCFloodMsk, RegL2BCFloodMsk} {
+		a.Regs[r] = ports
 	}
 	// GPIO Inputs: all high (reset button not pressed, SFP MOD_DEF0 high = no module or ready)
 	a.Regs[RegGPIOIn0] = 0xFFFFFFFF
@@ -423,7 +462,8 @@ func (a *ASIC) AttachSFRs(cpu *mcs51.CPU) {
 			set16(a.readPHY(uint32(c.RawSFR(SFR_DATA_16))&0x1F, dev, smiReg))
 
 		case ExecWriteSMI:
-			phyMask := uint16(c.RawSFR(SFR_SMI_PHYMASK)) | uint16(c.RawSFR(SFR_DATA_24)&1)<<8
+			// SFR_SMI_DEV (0xC4) encodes MMD in bits 7:3, Clause 45 enable in bit 1, and phyMask bit 8 (port 8) in bit 0 [SDK/RP].
+			phyMask := uint16(c.RawSFR(SFR_SMI_PHYMASK)) | uint16(c.RawSFR(SFR_SMI_DEV)&1)<<8
 			for p := range uint32(10) {
 				if phyMask>>p&1 != 0 {
 					a.writePHY(p, dev, smiReg, val16)
@@ -548,6 +588,18 @@ func (a *ASIC) ReadReg(reg uint16) uint32 {
 	return a.Regs[reg]
 }
 
+func (a *ASIC) nextRand32() uint32 {
+	x := a.rngState
+	if x == 0 {
+		x = 0x52544C51
+	}
+	x ^= x << 13
+	x ^= x >> 17
+	x ^= x << 5
+	a.rngState = x
+	return x
+}
+
 // WriteReg writes a 32-bit Switchcore register and executes any hardware table/reset state machines.
 func (a *ASIC) WriteReg(reg uint16, val uint32) {
 	a.Regs[reg] = val
@@ -662,6 +714,12 @@ func (a *ASIC) WriteReg(reg uint16, val uint32) {
 			a.Regs[RegStatPortReset] = val &^ 0x10
 		}
 
+	case RegRLDPCtrl:
+		if (val & (1 << 3)) != 0 { // RLDP_RND_EN: refresh RAND_NUM0/1 [RP]
+			a.Regs[RegRandNum0] = a.nextRand32()
+			a.Regs[RegRandNum1] = a.nextRand32()
+		}
+
 	case RegL2FlushCtrl:
 		// FLUSH_ACT (bit 16) self-clears; FLUSH_PMSK is bits 9:0 (vendor firmware flushes 0x1FF/0x1F8).
 		if (val & 0x10000) != 0 {
@@ -722,6 +780,9 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 
 	readMethod := (a.Regs[RegTblData0] >> 14) & 0x0F
 	a.Regs[RegTblData0] = readMethodBits // miss unless hit overrides it
+	a.Regs[RegL2DataOutA] = 0
+	a.Regs[RegL2DataOutB] = 0
+	a.Regs[RegL2DataOutC] = 0
 	hit := func(idx int) {
 		rec := a.L2Table[idx]
 		a.Regs[RegL2DataOutA], a.Regs[RegL2DataOutB], a.Regs[RegL2DataOutC] = rec[0], rec[1], rec[2]
@@ -737,9 +798,6 @@ func (a *ASIC) handleL2TableAccess(entry int, isWrite bool) {
 		if a.isL2EntryValid(entry) {
 			hit(entry)
 		} else {
-			a.Regs[RegL2DataOutA] = 0
-			a.Regs[RegL2DataOutB] = 0
-			a.Regs[RegL2DataOutC] = 0
 			// TBL_ADDR is 12 bits, so a CAM index must not leak into the hit bit.
 			a.Regs[RegTblData0] = readMethodBits | (uint32(entry) & 0x0FFF)
 		}

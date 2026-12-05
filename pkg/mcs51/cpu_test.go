@@ -437,3 +437,80 @@ func TestTimer2AutoReloadToZero(t *testing.T) {
 		t.Fatalf("Timer 2 after overflow at cycle 2 + 1 more cycle = %d, want 1 (reload to 0, then +1)", got)
 	}
 }
+
+func TestIdleModePCONWakesOnInterrupt(t *testing.T) {
+	// 0x0000: ORL PCON, #1  (enter Idle Mode)
+	// 0x0003: INC 0x30      (runs only after Timer 0 ISR wakes CPU)
+	// 0x0005: SJMP $
+	// 0x000B (VecTimer0):
+	//   INC 0x31
+	//   RETI
+	var rom [32]byte
+	copy(rom[0x0000:], []byte{
+		0x43, SFR_PCON, 0x01, // ORL PCON, #1
+		0x05, 0x30, // INC 0x30
+		0x80, 0xFE, // SJMP $
+	})
+	copy(rom[VecTimer0:], []byte{
+		0x05, 0x31, // INC 0x31
+		0x32, // RETI
+	})
+
+	cpu := newFlatCPU(rom[:])
+	cpu.SetRawSFR(SFR_IE, 0x82)   // EA=1, ET0=1
+	cpu.SetRawSFR(SFR_TMOD, 0x01) // Timer 0 Mode 1 (16-bit)
+	cpu.SetRawSFR(SFR_TH0, 0xFF)
+	cpu.SetRawSFR(SFR_TL0, 0xF6)  // overflows after 10 cycles
+	cpu.SetRawSFR(SFR_TCON, 0x10) // TR0=1
+
+	// Step 1 executes ORL PCON, #1 (2 cycles), entering Idle Mode with PC=0x0003.
+	cpu.Step()
+	if cpu.PC != 0x0003 || (cpu.RawSFR(SFR_PCON)&0x01) == 0 {
+		t.Fatalf("after ORL PCON, #1: PC=0x%04X PCON=0x%02X, want PC=0x0003 PCON.0=1", cpu.PC, cpu.RawSFR(SFR_PCON))
+	}
+
+	// Next 5 steps stay halted in Idle Mode: PC must not advance past 0x0003 and IRAM[0x30] stays 0.
+	for range 5 {
+		cpu.Step()
+	}
+	if cpu.PC != 0x0003 || cpu.IRAM[0x30] != 0 || cpu.IRAM[0x31] != 0 {
+		t.Fatalf("CPU did not stay halted in Idle Mode: PC=0x%04X [0x30]=%d [0x31]=%d", cpu.PC, cpu.IRAM[0x30], cpu.IRAM[0x31])
+	}
+
+	// Continue stepping past Timer 0 overflow -> ISR wakes CPU, clears PCON.0, RETI resumes at INC 0x30.
+	for range 10 {
+		cpu.Step()
+	}
+	if (cpu.RawSFR(SFR_PCON) & 0x01) != 0 {
+		t.Fatalf("PCON.0 still set after wakeup: 0x%02X", cpu.RawSFR(SFR_PCON))
+	}
+	if cpu.IRAM[0x31] != 1 || cpu.IRAM[0x30] != 1 {
+		t.Fatalf("post-wakeup counts: ISR[0x31]=%d main[0x30]=%d, want 1, 1", cpu.IRAM[0x31], cpu.IRAM[0x30])
+	}
+}
+
+func TestSerialTXInterruptOneShot(t *testing.T) {
+	// 0x0000: SJMP 0x0030
+	// 0x0023 (VecSerial): INC 0x30; RETI (intentionally leaves TI=1 like v0_1_alpha / polling firmware)
+	// 0x0030: INC 0x31; SJMP 0x0030
+	var rom [64]byte
+	rom[0x0000] = 0x80
+	rom[0x0001] = 0x2E // SJMP 0x0030
+	copy(rom[VecSerial:], []byte{0x05, 0x30, 0x32})
+	copy(rom[0x0030:], []byte{0x05, 0x31, 0x80, 0xFC})
+
+	cpu := newFlatCPU(rom[:])
+	cpu.SetRawSFR(SFR_IE, 0x90)   // EA=1, ES=1
+	cpu.SetRawSFR(SFR_SCON, 0x52) // TI=1, RI=0
+	cpu.SetSerialTIPending(true)
+
+	for range 20 {
+		cpu.Step()
+	}
+	if cpu.IRAM[0x30] != 1 {
+		t.Fatalf("serial ISR count = %d, want 1 (one-shot TI dispatch)", cpu.IRAM[0x30])
+	}
+	if cpu.IRAM[0x31] == 0 {
+		t.Fatal("main loop did not execute after one-shot TI ISR")
+	}
+}

@@ -59,14 +59,24 @@ func cmdInspect(args []string) {
 	fmt.Printf("Size:              %d bytes (0x%06X)\n", info.Size, info.Size)
 	fmt.Printf("Active Flash Size: %d bytes (0x%06X)\n", info.ActiveFlashSize, info.ActiveFlashSize)
 	fmt.Printf("Image Kind:        %s\n", info.Kind)
+	if info.ExpectedChipID != 0 {
+		fmt.Printf("Chip ID:           0x%08X\n", info.ExpectedChipID)
+	}
 	fmt.Printf("OTP Security Algo: %s\n", info.OTPAlgo)
 	fmt.Printf("Serial Baudrate:   %d 8N1\n", info.SerialBaud)
 	if info.SerialPassword != "" {
 		fmt.Printf("Serial Password:   %s\n", info.SerialPassword)
 	}
+	if info.BoardName != "" {
+		fmt.Printf("Board:             %s\n", info.BoardName)
+	}
 	if len(info.MAC) == 6 {
 		fmt.Printf("MAC Address:       %s\n", info.MAC)
+	}
+	if len(info.IP) > 0 {
 		fmt.Printf("IPv4 Address:      %s\n", info.IP)
+	}
+	if info.WebDumbMode != nil {
 		fmt.Printf("Web/Dumb Mode:     0x%02X 0x%02X\n", info.WebDumbMode[0], info.WebDumbMode[1])
 	}
 	if info.Header != nil {

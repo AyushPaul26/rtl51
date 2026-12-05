@@ -13,3 +13,5 @@ https://cdn.shoplazza.com/8efdbb869825ef78e5a373cf252f1e7c.zip,C6_RF_V1.9.1_ZX-S
 https://drive.google.com/uc?export=download&id=1yzEZnRH4A5bM-fUlQ54IB1fmcbxu82xP,RF_V1.9_HR-SWTGW124AS_0104.bin,9c227bce35f4263a233e63eff2320f006dae1310e831ae61f621de8b649174a1
 https://img.staticdj.com/885c6bb30a2701bcebd03087303e6129.zip,HRRF_V200.1.31_ZX310S-4T2XT_0202_en.bin,6357b79e1361571a559bce4f1de37f3a7d76878a8e1a03df72a70cb59097672f
 https://cnres.appracle.com/e59d1282882446319ec28267cf94b4da.bin,Hasivo-PoE-e59d1282.bin,f8ccfb917579d1ce6f541b557acc5c8b1eb40f8c202d7a0233309a0e787bee00
+https://github.com/RTLPlayground/firmware/releases/download/v0_1_alpha/rtlplayground_v0_1_alpha_4c_2s.bin,rtlplayground_v0_1_alpha_4c_2s.bin,e0f6e9c5a57eb23648b70e6f4ec4e24cb8e6a96a14596bd65cec013897bb3ddf
+https://github.com/RTLPlayground/firmware/releases/download/v0_1_alpha/rtlplayground_v0_1_alpha_5_8c_1s.bin,rtlplayground_v0_1_alpha_5_8c_1s.bin,2cf487fe3aa6fa70d3851e3add5696e9e0534526517c9c8a3a281ddb901588b0

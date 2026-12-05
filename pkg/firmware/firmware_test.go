@@ -2,9 +2,11 @@ package firmware
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/brennoo/rtl51/internal/testfw"
@@ -144,6 +146,26 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantPassword: "Hs2021cfgmg",
 			wantIP:       "192.168.2.1",
 		},
+		{
+			relPath:     "rtlplayground_v0_1_alpha_4c_2s.bin",
+			wantSize:    0x80000,
+			wantActive:  0x80000,
+			wantKind:    ImageKindFullRTLPlayground,
+			wantOTPAlgo: OTPAlgoNone,
+			wantChipID:  0x83720000,
+			wantBaud:    115200,
+			wantIP:      "192.168.10.247",
+		},
+		{
+			relPath:     "rtlplayground_v0_1_alpha_5_8c_1s.bin",
+			wantSize:    0x80000,
+			wantActive:  0x80000,
+			wantKind:    ImageKindFullRTLPlayground,
+			wantOTPAlgo: OTPAlgoNone,
+			wantChipID:  0x83730000,
+			wantBaud:    115200,
+			wantIP:      "192.168.10.247",
+		},
 	}
 
 	for _, tc := range tests {
@@ -217,4 +239,186 @@ func TestPatchMAC(t *testing.T) {
 			t.Errorf("PatchMAC(%s) succeeded, want error", bad)
 		}
 	}
+}
+
+func TestInspectRTLPlaygroundMachineAndConfig(t *testing.T) {
+	writeMachine := func(img []byte, off int, boardName string, is8373 byte, logToPhys [9]byte) {
+		clear(img[off : off+rtlPlaygroundMachineSize])
+		copy(img[off:off+30], boardName)
+		img[off+30] = is8373
+		copy(img[off+31:off+40], logToPhys[:])
+		// sds_settings[0]: SDS_SFP (pin_detect=36, los=0xFF, tx_disable=0xFF, i2c=0, pad=0)
+		img[off+40] = 1
+		img[off+41] = 36
+		img[off+42] = 0xFF
+		img[off+43] = 0xFF
+		// sds_settings[1]: SDS_SFP (pin_detect=38, los=0xFF, tx_disable=0xFF, i2c=0, pad=0)
+		img[off+46] = 1
+		img[off+47] = 38
+		img[off+48] = 0xFF
+		img[off+49] = 0xFF
+		img[off+52] = 48   // reset_pin = GPIO48
+		img[off+53] = 0x1B // high_leds (reserved bits 7:6 == 0)
+		// port_led_set[9] all 0..3, led_mux_custom=0, led_mux[28] all 0
+	}
+	makeImage := func(boardName string, is8373 byte, logToPhys [9]byte, cfg, defaultCfg string) []byte {
+		img := bytes.Repeat([]byte{0xFF}, 0x80000)
+		img[0], img[1] = 0x00, 0x40
+		copy(img[0x100:], []byte("A minimal prompt to explore the RTL8372"))
+		writeMachine(img, 0x2000, boardName, is8373, logToPhys)
+		if cfg != "" {
+			copy(img[RTLPlaygroundConfigOffset:], cfg+"\x00")
+		}
+		if defaultCfg != "" {
+			copy(img[RTLPlaygroundDefaultConfigOffset:], defaultCfg+"\x00")
+		}
+		return img
+	}
+
+	t.Run("rtl8372_with_user_config", func(t *testing.T) {
+		img := makeImage("Horaco ZX-SWTG124AS", 0, [9]byte{0xFF, 0xFF, 0xFF, 6, 1, 2, 3, 4, 5}, "ip 10.20.30.40\ngw 10.20.30.1\n", "")
+		info, err := Inspect(img, "synthetic-8372.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if info.Kind != ImageKindFullRTLPlayground || info.SerialBaud != 115200 || info.ExpectedChipID != 0x83720000 {
+			t.Fatalf("unexpected info: kind=%v baud=%d chip=0x%08X", info.Kind, info.SerialBaud, info.ExpectedChipID)
+		}
+		if info.BoardName != "Horaco ZX-SWTG124AS" {
+			t.Errorf("BoardName = %q, want %q", info.BoardName, "Horaco ZX-SWTG124AS")
+		}
+		if want := []uint8{4, 5, 6, 7, 8, 3}; !slices.Equal(info.BoardPortMap, want) {
+			t.Errorf("BoardPortMap = %v, want %v", info.BoardPortMap, want)
+		}
+		if got := info.IP.String(); got != "10.20.30.40" {
+			t.Errorf("IP = %q, want 10.20.30.40", got)
+		}
+	})
+
+	t.Run("rtl8373_fallback_to_default_config", func(t *testing.T) {
+		img := makeImage("Ampcom WAM902", 1, [9]byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, "", "ip 192.168.50.2\n")
+		info, err := Inspect(img, "synthetic-8373.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if info.ExpectedChipID != 0x83730000 || info.IP.String() != "192.168.50.2" {
+			t.Fatalf("chip=0x%08X ip=%s, want 0x83730000 / 192.168.50.2", info.ExpectedChipID, info.IP)
+		}
+		if want := []uint8{0, 1, 2, 3, 4, 5, 6, 7, 8}; !slices.Equal(info.BoardPortMap, want) {
+			t.Errorf("BoardPortMap = %v, want %v", info.BoardPortMap, want)
+		}
+	})
+
+	t.Run("no_config_uses_compiled_default_ip", func(t *testing.T) {
+		img := makeImage("Generic 8373", 1, [9]byte{1, 2, 3, 4, 5, 6, 7, 8, 9}, "", "")
+		info, err := Inspect(img, "synthetic-default.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if got := info.IP.String(); got != "192.168.2.2" {
+			t.Errorf("IP = %q, want 192.168.2.2", got)
+		}
+	})
+
+	t.Run("decoy_prefix_does_not_shadow_real_machine_struct", func(t *testing.T) {
+		img := makeImage("Real Board 8372", 0, [9]byte{0xFF, 0xFF, 0xFF, 6, 1, 2, 3, 4, 5}, "", "")
+		// Place a partial 41-byte decoy earlier in Bank 0 whose trailing fields (high_leds/port_led_set) are invalid.
+		decoy := 0x0500
+		clear(img[decoy : decoy+41])
+		copy(img[decoy:decoy+30], "Decoy String")
+		img[decoy+30] = 1
+		copy(img[decoy+31:decoy+40], []byte{1, 2, 3, 4, 5, 6, 7, 8, 9})
+		img[decoy+40] = 1
+		info, err := Inspect(img, "decoy.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if info.BoardName != "Real Board 8372" || info.ExpectedChipID != 0x83720000 {
+			t.Fatalf("decoy shadowed real struct: board=%q chip=0x%08X", info.BoardName, info.ExpectedChipID)
+		}
+	})
+
+	t.Run("ambiguous_machine_structs_fall_back", func(t *testing.T) {
+		img := makeImage("First Board", 0, [9]byte{0xFF, 0xFF, 0xFF, 6, 1, 2, 3, 4, 5}, "", "")
+		writeMachine(img, 0x3000, "Second Board", 1, [9]byte{1, 2, 3, 4, 5, 6, 7, 8, 9})
+		info, err := Inspect(img, "ambiguous.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if info.BoardName != "" || len(info.BoardPortMap) != 0 {
+			t.Fatalf("ambiguous structs should fall back cleanly, got board=%q map=%v", info.BoardName, info.BoardPortMap)
+		}
+	})
+
+	t.Run("mac_from_machine_offset_and_laa_unicast", func(t *testing.T) {
+		// 512KB image with validated mac_flash_offset pointing inside the image (0x7FC00) and an LAA unicast MAC.
+		img := makeImage("Hobby Board", 0, [9]byte{0xFF, 0xFF, 0xFF, 6, 1, 2, 3, 4, 5}, "", "")
+		const customMACOff = 0x7FC00
+		binary.LittleEndian.PutUint32(img[0x2000+156:], customMACOff)
+		wantMAC := net.HardwareAddr{0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE}
+		copy(img[customMACOff:customMACOff+6], wantMAC)
+
+		info, err := Inspect(img, "custom-mac-offset.bin")
+		if err != nil {
+			t.Fatalf("Inspect: %v", err)
+		}
+		if info.MACOffset != customMACOff || !bytes.Equal(info.MAC, wantMAC) {
+			t.Fatalf("MACOffset=0x%X MAC=%v, want 0x%X / %v", info.MACOffset, info.MAC, customMACOff, wantMAC)
+		}
+		if !info.SerialIRQDrivenTX {
+			t.Fatal("SerialIRQDrivenTX = false, want true for RTLPlayground")
+		}
+
+		// mac_flash_offset == 0 must NOT silently fall back to vendor ConfigMACOffset, even on a 2MB dump.
+		dump2M := bytes.Repeat([]byte{0xFF}, 0x200000)
+		copy(dump2M, img)
+		binary.LittleEndian.PutUint32(dump2M[0x2000+156:], 0)
+		copy(dump2M[ConfigMACOffset:ConfigMACOffset+6], []byte{0x02, 0x11, 0x22, 0x33, 0x44, 0x55})
+		infoZero, err := Inspect(dump2M, "dump-2m-zero-offset.bin")
+		if err != nil {
+			t.Fatalf("Inspect(2M zero offset): %v", err)
+		}
+		if infoZero.MACOffset != 0 || infoZero.MAC != nil {
+			t.Fatalf("mac_flash_offset=0 should leave MAC unset, got offset=0x%X MAC=%v", infoZero.MACOffset, infoZero.MAC)
+		}
+
+		// Explicit mac_flash_offset == ConfigMACOffset on a 2MB dump extracts the MAC.
+		binary.LittleEndian.PutUint32(dump2M[0x2000+156:], ConfigMACOffset)
+		wantDumpMAC := net.HardwareAddr{0x02, 0x11, 0x22, 0x33, 0x44, 0x55}
+		info2M, err := Inspect(dump2M, "dump-2m.bin")
+		if err != nil {
+			t.Fatalf("Inspect(2M): %v", err)
+		}
+		if info2M.MACOffset != ConfigMACOffset || !bytes.Equal(info2M.MAC, wantDumpMAC) {
+			t.Fatalf("2M MACOffset=0x%X MAC=%v, want 0x%X / %v", info2M.MACOffset, info2M.MAC, ConfigMACOffset, wantDumpMAC)
+		}
+
+		// Invalid trailing struct fields (flash_sio > 1) reject the machine struct rather than trusting unvalidated bytes.
+		badStruct := bytes.Clone(dump2M)
+		badStruct[0x2000+160] = 0xFF
+		infoBad, err := Inspect(badStruct, "bad-trailing.bin")
+		if err != nil {
+			t.Fatalf("Inspect(bad trailing): %v", err)
+		}
+		if infoBad.BoardName != "" || infoBad.MACOffset != 0 || infoBad.MAC != nil {
+			t.Fatalf("invalid trailing struct fields should be rejected, got board=%q offset=0x%X MAC=%v",
+				infoBad.BoardName, infoBad.MACOffset, infoBad.MAC)
+		}
+
+		// Multicast / blank / all-zero MACs are rejected.
+		for _, bad := range [][]byte{
+			{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+			{0x01, 0x00, 0x5E, 0x00, 0x00, 0x01},
+			{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+		} {
+			copy(dump2M[ConfigMACOffset:ConfigMACOffset+6], bad)
+			got, err := Inspect(dump2M, "bad-mac.bin")
+			if err != nil {
+				t.Fatalf("Inspect(bad MAC): %v", err)
+			}
+			if got.MAC != nil {
+				t.Fatalf("bad MAC %x was accepted as %v", bad, got.MAC)
+			}
+		}
+	})
 }

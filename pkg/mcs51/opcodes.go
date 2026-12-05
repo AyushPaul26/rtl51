@@ -2,6 +2,12 @@ package mcs51
 
 // Step executes a single 8051 instruction at c.PC, updates flags/registers, and advances timers/interrupts.
 func (c *CPU) Step() uint32 {
+	if (c.SFR[SFR_PCON-0x80] & 0x01) != 0 {
+		// 8051 Idle Mode: CPU core halted until an enabled interrupt clears PCON.0; timers keep running.
+		c.Cycles++
+		c.StepTimersAndInterrupts(1)
+		return 1
+	}
 	op := c.fetch8()
 	var cyc uint32 = 1
 

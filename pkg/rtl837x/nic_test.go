@@ -3,6 +3,8 @@ package rtl837x
 import (
 	"bytes"
 	"testing"
+
+	"github.com/brennoo/rtl51/pkg/mcs51"
 )
 
 // txPacket builds a TX descriptor plus an untagged frame of n bytes filled with fill.
@@ -110,5 +112,62 @@ func TestNICRXPrioritizesControlFramesUnderFlood(t *testing.T) {
 	n.HandleASICWrite(RegNICRXCmd, 1)
 	if !bytes.Equal(n.rxRing[8:14], bpduDA) {
 		t.Fatalf("next staged dst = %x, want BPDU %x", n.rxRing[8:14], bpduDA)
+	}
+}
+
+func TestNICRXInterruptFlow(t *testing.T) {
+	a := NewASIC(chip8373)
+	n := NewNIC(a)
+	a.OnRegRead = n.HandleASICRead
+	a.OnRegWrite = n.HandleASICWrite
+	cpu := mcs51.NewCPU(func(uint16) byte { return 0 })
+
+	// Queue two frames before the CPU services the first interrupt.
+	n.InjectRXFrame(eth(bcast, macA, -1, 0x0806), 1)
+	n.InjectRXFrame(eth(bcast, macB, -1, 0x0806), 2)
+	if got := a.ReadReg(RegNICIntSts); got&NICIntRXIS == 0 {
+		t.Fatalf("RegNICIntSts = 0x%08X, want NICIntRXIS set", got)
+	}
+	n.PumpIRQ(cpu)
+	if cpu.RawSFR(mcs51.SFR_TCON)&(1<<3) != 0 {
+		t.Fatal("IE1 asserted while NIC_INT_MSK.RXIE and EX1 were disabled")
+	}
+
+	// Enabling NIC_INT_MSK.RXIE and IE.EX1 allows PumpIRQ to assert TCON.3 (IE1).
+	a.WriteReg(RegNICIntMsk, NICIntRXIE)
+	cpu.SetRawSFR(mcs51.SFR_IE, 1<<2) // EX1=1
+	n.PumpIRQ(cpu)
+	if cpu.RawSFR(mcs51.SFR_TCON)&(1<<3) == 0 {
+		t.Fatal("IE1 not asserted when frames queued with RXIE and EX1 enabled")
+	}
+
+	// Simulate ISR disabling EX1, clearing IE1, W1C RegNICIntSts, and acking only the first frame.
+	cpu.SetRawSFR(mcs51.SFR_IE, 0)
+	cpu.SetRawSFR(mcs51.SFR_TCON, 0)
+	a.WriteReg(RegNICIntSts, NICIntRXIS)
+	if got := a.ReadReg(RegNICIntSts); got&NICIntRXIS != 0 {
+		t.Fatalf("RegNICIntSts after W1C = 0x%08X, want RXIS cleared", got)
+	}
+	a.WriteReg(RegNICRXCmd, 1)
+
+	// Because frame 2 is still queued, RegNICRXCmd must re-arm NICIntRXIS so re-enabling EX1 fires IE1.
+	if got := a.ReadReg(RegNICIntSts); got&NICIntRXIS == 0 {
+		t.Fatalf("RegNICIntSts after acking frame 1 with frame 2 queued = 0x%08X, want NICIntRXIS re-armed", got)
+	}
+	cpu.SetRawSFR(mcs51.SFR_IE, 1<<2) // EX1=1
+	n.PumpIRQ(cpu)
+	if cpu.RawSFR(mcs51.SFR_TCON)&(1<<3) == 0 {
+		t.Fatal("IE1 stalled for queued frame 2 after acking frame 1")
+	}
+
+	// Acking the final frame clears NICIntRXIS; PumpIRQ must not re-assert IE1 once drained.
+	cpu.SetRawSFR(mcs51.SFR_TCON, 0)
+	a.WriteReg(RegNICRXCmd, 1)
+	if got := a.ReadReg(RegNICIntSts); got&NICIntRXIS != 0 {
+		t.Fatalf("RegNICIntSts after draining queue = 0x%08X, want RXIS cleared", got)
+	}
+	n.PumpIRQ(cpu)
+	if cpu.RawSFR(mcs51.SFR_TCON)&(1<<3) != 0 {
+		t.Fatal("IE1 asserted after RX queue drained")
 	}
 }

@@ -249,3 +249,51 @@ func TestSFPPageChecksums(t *testing.T) {
 		t.Errorf("A2h checksum = 0x%02X, want 0x%02X", sfpDiag[95], sum(sfpDiag[:95]))
 	}
 }
+
+func TestASICPowerOnDefaultsAndRNG(t *testing.T) {
+	a := NewASIC(chip8372)
+	// RTL8372 valid ports are 3..9 (ChipPortMask = 0x3F8); ports 0..2 must remain uninitialized.
+	if a.Regs[RegMSTPState] != 0x000FFFC0 {
+		t.Fatalf("RegMSTPState = 0x%08X, want 0x000FFFC0", a.Regs[RegMSTPState])
+	}
+	if a.Regs[RegL2PortLimitAct] != 1 {
+		t.Fatalf("RegL2PortLimitAct = %d, want 1", a.Regs[RegL2PortLimitAct])
+	}
+	if a.Regs[RegL2BCFloodMsk] != 0x3F8 {
+		t.Fatalf("RegL2BCFloodMsk = 0x%08X, want 0x3F8", a.Regs[RegL2BCFloodMsk])
+	}
+	if a.Regs[RegL2PortLearnLimit+4*0] != 0 || a.Regs[RegMACL2PortMaxLen] != 0 {
+		t.Fatalf("RTL8372 invalid port 0 initialized: learnLimit=0x%X maxLen=0x%X",
+			a.Regs[RegL2PortLearnLimit], a.Regs[RegMACL2PortMaxLen])
+	}
+	if a.Regs[RegL2PortLearnLimit+4*4] != 0x1040 {
+		t.Fatalf("RegL2PortLearnLimit[4] = 0x%08X, want 0x1040", a.Regs[RegL2PortLearnLimit+4*4])
+	}
+	if a.Regs[RegMACL2PortMaxLen+(4<<8)] != 0x0600 {
+		t.Fatalf("RegMACL2PortMaxLen[4] = 0x%08X, want 0x0600", a.Regs[RegMACL2PortMaxLen+(4<<8)])
+	}
+	if a.Regs[RegChipUUID] == 0 || a.Regs[RegChipLotNo] == 0 {
+		t.Fatalf("expected non-zero UUID/LotNo, got 0x%08X / 0x%08X", a.Regs[RegChipUUID], a.Regs[RegChipLotNo])
+	}
+
+	// Hardware RNG refreshes RAND_NUM0/1 when RLDP_RND_EN (bit 3) is written to RegRLDPCtrl.
+	r0 := a.Regs[RegRandNum0]
+	a.WriteReg(RegRLDPCtrl, 1<<3)
+	r1 := a.Regs[RegRandNum0]
+	a.WriteReg(RegRLDPCtrl, 1<<3)
+	r2 := a.Regs[RegRandNum0]
+	if r1 == r0 || r2 == r1 || r1 == 0 || r2 == 0 {
+		t.Fatalf("RNG did not advance: r0=0x%08X r1=0x%08X r2=0x%08X", r0, r1, r2)
+	}
+
+	// L2 miss on NEXT_L2UC must clear stale L2DataOut registers so empty-table walks terminate.
+	a.Regs[RegL2DataOutA], a.Regs[RegL2DataOutB], a.Regs[RegL2DataOutC] = 1, 1<<29, 1
+	out := readL2(a, 3, 0)
+	if out&(1<<12) != 0 {
+		t.Fatalf("empty table NEXT_L2UC hit: 0x%08X", out)
+	}
+	if a.Regs[RegL2DataOutA]|a.Regs[RegL2DataOutB]|a.Regs[RegL2DataOutC] != 0 {
+		t.Fatalf("empty table NEXT_L2UC left stale output: %08X %08X %08X",
+			a.Regs[RegL2DataOutA], a.Regs[RegL2DataOutB], a.Regs[RegL2DataOutC])
+	}
+}
