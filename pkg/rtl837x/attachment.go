@@ -150,7 +150,7 @@ func (s *SoC) IngressFrame(port uint8, frame []byte) {
 }
 
 // ingressActive reports whether Switch.Ingress accepts frames on port: a front port the chip has
-// that is not admin-disabled. Only such ports count received frames and receive drops.
+// that is not admin-disabled. Only such ports count receive drops.
 func (s *SoC) ingressActive(port uint8) bool {
 	return port < CPUPort && s.Switch.activePorts()>>port&1 != 0
 }
@@ -159,9 +159,6 @@ func (s *SoC) drainIngressLocked() {
 	for p := range s.ingress {
 		for _, f := range s.ingress[p] {
 			s.pcap.Record(uint8(p), PcapInbound, f)
-			if _, ok := parseFrame(f); ok && s.ingressActive(uint8(p)) {
-				s.ASIC.CountRX(uint8(p), f)
-			}
 			s.routeEgressLocked(s.Switch.Ingress(uint8(p), f))
 		}
 		s.ingress[p] = s.ingress[p][:0]
@@ -192,9 +189,6 @@ func (s *SoC) handleNICTXFrame(eth []byte, tag CPUTag, hasTag bool) {
 		} else {
 			s.pcap.Record(CPUPort, PcapInbound, eth)
 		}
-	}
-	if _, ok := parseFrame(eth); ok {
-		s.ASIC.CountRX(CPUPort, eth)
 	}
 	s.routeEgressLocked(s.Switch.CPUTX(eth, tag, hasTag))
 }
