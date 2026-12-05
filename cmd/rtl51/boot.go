@@ -25,6 +25,7 @@ type bootOptions struct {
 	turbo          bool
 	fastBootCycles uint64              // 0 uses defaultFastBootCycles
 	sleep          func(time.Duration) // nil uses time.Sleep
+	now            func() time.Time    // nil uses time.Now
 }
 
 func bootEmulator(soc *rtl837x.SoC, opts bootOptions) error {
@@ -157,17 +158,24 @@ func bootEmulatorWithContext(ctx context.Context, soc *rtl837x.SoC, opts bootOpt
 	if sleep == nil {
 		sleep = time.Sleep
 	}
+	now := opts.now
+	if now == nil {
+		now = time.Now
+	}
 	// Idle emulation is paced to real time unless -turbo or -max-cycles asks for full speed. HTTP, serial
 	// and front-port input lifts the pacing until inputBoost after the last of it.
 	const inputBoost = 100 * time.Millisecond
+	// A paced stretch that starts, or has fallen this far behind, paces from now instead of catching up.
+	const maxPaceLag = 100 * time.Millisecond
 	paced := !opts.turbo && opts.maxCycles == 0
 	var boostUntil time.Time
+	var due time.Time // when the wall clock catches up with the emulated clock
 	for ctx.Err() == nil {
 		if paced && (bridge.Busy() || soc.InputPending()) {
-			boostUntil = time.Now().Add(inputBoost)
+			boostUntil = now().Add(inputBoost)
 		}
-		boost := soc.CyclesSinceReset() < fastBootCycles || bridge.Busy() || time.Now().Before(boostUntil)
-		start, before := time.Now(), soc.CPU.Cycles
+		boost := soc.CyclesSinceReset() < fastBootCycles || bridge.Busy() || now().Before(boostUntil)
+		start, before := now(), soc.CPU.Cycles
 		if boost {
 			soc.StepBatch(100_000)
 		} else {
@@ -182,9 +190,13 @@ func bootEmulatorWithContext(ctx context.Context, soc *rtl837x.SoC, opts bootOpt
 			// Yield briefly when idle after initial boot so CPU usage stays reasonable while maintaining fast HTTP/CLI response.
 			sleep(50 * time.Microsecond)
 		default:
-			// Sleep off the emulated time the batch covered, waking at once for new input.
-			due := start.Add(batchDuration(soc.CPU.Cycles - before))
-			for time.Now().Before(due) && ctx.Err() == nil && !bridge.Busy() && !soc.InputPending() {
+			// Sleep until the wall clock reaches the emulated time, waking at once for new input. The due
+			// time runs on from the previous batch, so a sleep that overshot is made up by the next one.
+			if start.Sub(due) > maxPaceLag {
+				due = start
+			}
+			due = due.Add(batchDuration(soc.CPU.Cycles - before))
+			for now().Before(due) && ctx.Err() == nil && !bridge.Busy() && !soc.InputPending() {
 				sleep(100 * time.Microsecond)
 			}
 		}

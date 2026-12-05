@@ -146,6 +146,9 @@ func TestBootEmulatorRearmsFastBootAfterSoftReset(t *testing.T) {
 
 	const fastBoot uint64 = 150_000
 	var pacedBeforeReset, pacedDuringPostResetBoot, pacedAfterPostResetBoot atomic.Int64
+	// The wall clock is faked and only sleeping advances it, so a batch never outlasts its emulated
+	// time and the pacing sleeps happen however slow the host is.
+	wall := time.Unix(0, 0)
 	done := make(chan error, 1)
 	go func() {
 		done <- bootEmulatorWithContext(ctx, soc, bootOptions{
@@ -158,8 +161,9 @@ func TestBootEmulatorRearmsFastBootAfterSoftReset(t *testing.T) {
 				} else {
 					pacedAfterPostResetBoot.Add(1)
 				}
-				time.Sleep(d)
+				wall = wall.Add(d)
 			},
+			now: func() time.Time { return wall },
 		})
 	}()
 
