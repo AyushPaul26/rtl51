@@ -245,14 +245,19 @@ func (s *SoC) pumpUARTRX() {
 	}
 }
 
-// secCounterShift sets the 1 Hz second counter period to 2^21 cycles.
-const secCounterShift = 21
+// SystemClockHz is the DW8051 clock vendor firmware assumes: it programs RCAP2 = 0xFFBD for 57600 baud
+// and a 5 ms Timer 0 reload, both of which work out for 125 MHz.
+const SystemClockHz = 125_000_000
 
-// CyclesPerSecond is the number of CPU cycles in one emulated second (one RegSecCounter period).
-const CyclesPerSecond = 1 << secCounterShift
+// clocksPerCycle is the length of a DW8051 instruction cycle.
+const clocksPerCycle = 4
+
+// CyclesPerSecond is the number of CPU cycles in one emulated second.
+const CyclesPerSecond = SystemClockHz / clocksPerCycle
 
 // StepBatch drains queued ingress through the forwarding engine, then executes up to n instructions,
-// incrementing the hardware 1-second counter and ticking the engine's aging and RLDP clocks on every boundary.
+// ticking the engine's aging and RLDP clocks on every emulated-second boundary. RegSecCounter is left to
+// firmware: it is a scratch register (MIB_0_DUMY_0 [SDK]) that unmanaged firmware counts in itself.
 func (s *SoC) StepBatch(n int) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
@@ -263,8 +268,7 @@ func (s *SoC) StepBatch(n int) {
 		prev := s.CPU.Cycles
 		s.CPU.Step()
 		// Count boundaries crossed; multi-cycle instructions can skip an exact multiple.
-		delta := uint32(s.CPU.Cycles>>secCounterShift - prev>>secCounterShift)
-		s.ASIC.Regs[RegSecCounter] += delta
+		delta := s.CPU.Cycles/CyclesPerSecond - prev/CyclesPerSecond
 		for range delta {
 			s.Switch.AgeTick()
 			s.routeEgressLocked(s.Switch.RLDPTick())

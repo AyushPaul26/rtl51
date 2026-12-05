@@ -396,7 +396,7 @@ func TestBootRTLPlayground(t *testing.T) {
 		t.Run(tc.relPath, func(t *testing.T) {
 			soc, serialLog := newFirmwareSoC(t, "../../firmwares/"+tc.relPath)
 			const batch = 250_000
-			bootUntil(t, soc, serialLog, "\n> ", 600, batch)
+			bootUntil(t, soc, serialLog, "\n> ", 1800, batch) // its boot delays are timer ticks: about 7 s of DW8051 cycles
 			if !strings.Contains(serialLog.String(), tc.wantCPU) {
 				t.Fatalf("missing %q in serial log:\n%s", tc.wantCPU, serialLog.String())
 			}

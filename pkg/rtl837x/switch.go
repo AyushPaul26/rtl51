@@ -265,7 +265,7 @@ func (s *Switch) CPUTX(raw []byte, tag CPUTag, hasTag bool) []Egress {
 	return s.forward(CPUPort, &f, vid, limit, keep)
 }
 
-// AgeTick is one tick of the emulated 1 Hz counter (RegSecCounter). Every AGE_UNIT ticks, dynamic entries on
+// AgeTick is one tick of the emulated 1 Hz clock (SoC.StepBatch). Every AGE_UNIT ticks, dynamic entries on
 // ports without DIS_AGE lose an age step and die at 0 (assumed Realtek convention; AGE_UNIT 0 disables aging).
 func (s *Switch) AgeTick() {
 	unit := s.reg(RegL2AgeCtrl) & 0xFFFF
@@ -509,7 +509,7 @@ func lagHash(p uint8, f *frame, sel uint32) uint32 {
 	return h.Sum32()
 }
 
-// RLDPTick is one tick of the emulated 1 Hz counter. With RLDP_EN, every check period it publishes the
+// RLDPTick is one tick of the emulated 1 Hz clock. With RLDP_EN, every check period it publishes the
 // ports that saw an own probe since the last round to LOOPED_STATE and sends an untagged probe out of
 // every link-up front port, regardless of STP and VLAN. Probe: broadcast, SA switch MAC, 0x8899,
 // proto 3, magic, tx port [assumed format].

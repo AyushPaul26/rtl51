@@ -152,7 +152,7 @@ func bootEmulatorWithContext(ctx context.Context, soc *rtl837x.SoC, opts bootOpt
 	}()
 
 	const stepChunk = 25_000
-	const defaultFastBootCycles uint64 = 130_000_000
+	const defaultFastBootCycles uint64 = 200_000_000 // vendor images reach their login prompt within 160M DW8051 cycles
 	fastBootCycles := cmp.Or(opts.fastBootCycles, defaultFastBootCycles)
 	sleep := opts.sleep
 	if sleep == nil {

@@ -70,7 +70,7 @@ func bootImage(t *testing.T, raw []byte, info firmware.ImageInfo) (*rtl837x.SoC,
 	maxBatches, batchSize, settleBatches := 2500, 50_000, 50
 	if info.Kind == firmware.ImageKindFullRTLPlayground {
 		prompts = []string{"\n> "}
-		maxBatches, batchSize, settleBatches = 600, 250_000, 0
+		maxBatches, batchSize, settleBatches = 1800, 250_000, 0 // its boot delays are timer ticks: about 7 s of DW8051 cycles
 	}
 	for range maxBatches {
 		soc.StepBatch(batchSize)
