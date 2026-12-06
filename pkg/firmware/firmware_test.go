@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/brennoo/rtl51/internal/testfw"
@@ -238,6 +239,121 @@ func TestPatchMAC(t *testing.T) {
 		if err := PatchMAC(img, m); err == nil {
 			t.Errorf("PatchMAC(%s) succeeded, want error", bad)
 		}
+	}
+}
+
+func TestExpandUpdateToFullBounds(t *testing.T) {
+	makeSyntheticUpdate := func(size int) []byte {
+		data := bytes.Repeat([]byte{0xFF}, size)
+		hdr := RuntimeHeader{
+			Magic:    HeaderMagic,
+			Length:   uint32(size - HeaderLength),
+			Reserved: HeaderReserved,
+		}.Encode()
+		copy(data[:HeaderLength], hdr[:])
+		if size >= UpdatePayloadBlock3Offset+HeaderLength {
+			copy(data[UpdatePayloadBlock3Offset:UpdatePayloadBlock3Offset+HeaderLength], hdr[:])
+		}
+		return data
+	}
+
+	maxB3Len := ConfigMACOffset - FullPayloadBlock3Offset
+
+	t.Run("largest fitting block 3", func(t *testing.T) {
+		raw := makeSyntheticUpdate(UpdatePayloadBlock3Offset + maxB3Len)
+		raw[len(raw)-1] = 0x5A
+		update, _, err := UpdateChecksum(raw)
+		if err != nil {
+			t.Fatalf("UpdateChecksum: %v", err)
+		}
+
+		full, fullInfo, err := ExpandUpdateToFull(update)
+		if err != nil {
+			t.Fatalf("ExpandUpdateToFull rejected the largest fitting block 3: %v", err)
+		}
+		if len(full) != 0x200000 {
+			t.Fatalf("expanded image length = 0x%x, want 0x200000", len(full))
+		}
+		if fullInfo.Kind != ImageKindFullManaged {
+			t.Fatalf("expanded Kind = %v, want %v", fullInfo.Kind, ImageKindFullManaged)
+		}
+		if !fullInfo.ChecksumValid {
+			t.Fatal("expanded image checksum is invalid")
+		}
+		if full[ConfigMACOffset-1] != 0x5A {
+			t.Fatalf("byte before ConfigMACOffset = 0x%02x, want sentinel 0x5a", full[ConfigMACOffset-1])
+		}
+		wantMAC := []byte{0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF}
+		if !bytes.Equal(full[ConfigMACOffset:ConfigMACOffset+6], wantMAC) {
+			t.Fatalf("MAC region = %x, want %x", full[ConfigMACOffset:ConfigMACOffset+6], wantMAC)
+		}
+	})
+
+	tests := []struct {
+		name            string
+		build           func() []byte
+		wantErrContains string
+	}{
+		{
+			name: "too short for block 3 header",
+			build: func() []byte {
+				return makeSyntheticUpdate(UpdatePayloadBlock3Offset + HeaderLength - 1)
+			},
+			wantErrContains: "payload block 3 out of bounds",
+		},
+		{
+			name: "missing block 3 runtime header",
+			build: func() []byte {
+				u := makeSyntheticUpdate(UpdatePayloadBlock3Offset + HeaderLength + 16)
+				clear(u[UpdatePayloadBlock3Offset : UpdatePayloadBlock3Offset+HeaderLength])
+				return u
+			},
+			wantErrContains: "invalid payload block 3 header",
+		},
+		{
+			name: "mismatched block 3 header length",
+			build: func() []byte {
+				u := makeSyntheticUpdate(UpdatePayloadBlock3Offset + HeaderLength + 16)
+				badHdr := RuntimeHeader{
+					Magic:    HeaderMagic,
+					Length:   uint32(len(u) - HeaderLength + 4),
+					Reserved: HeaderReserved,
+				}.Encode()
+				copy(u[UpdatePayloadBlock3Offset:UpdatePayloadBlock3Offset+HeaderLength], badHdr[:])
+				return u
+			},
+			wantErrContains: "does not match outer header length",
+		},
+		{
+			name: "one byte into config region",
+			build: func() []byte {
+				return makeSyntheticUpdate(UpdatePayloadBlock3Offset + maxB3Len + 1)
+			},
+			wantErrContains: "before the config region",
+		},
+		{
+			name: "past 2 MB",
+			build: func() []byte {
+				return makeSyntheticUpdate(0x200000 + 1)
+			},
+			wantErrContains: "before the config region",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			update := tc.build()
+			full, _, err := ExpandUpdateToFull(update)
+			if err == nil {
+				t.Fatalf("ExpandUpdateToFull accepted invalid update of 0x%x bytes", len(update))
+			}
+			if full != nil {
+				t.Error("ExpandUpdateToFull returned a non-nil image with an error")
+			}
+			if !strings.Contains(err.Error(), tc.wantErrContains) {
+				t.Fatalf("error %q does not contain %q", err, tc.wantErrContains)
+			}
+		})
 	}
 }
 

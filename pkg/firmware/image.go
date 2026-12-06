@@ -637,6 +637,24 @@ func ExpandUpdateToFull(update []byte) ([]byte, ImageInfo, error) {
 		return nil, info, errors.New("image is not a standalone update image")
 	}
 
+	if len(update) < UpdatePayloadBlock3Offset+HeaderLength {
+		return nil, info, fmt.Errorf("update image too short for payload blocks: need at least 0x%x bytes, have 0x%x",
+			UpdatePayloadBlock3Offset+HeaderLength, len(update))
+	}
+	b3Len := len(update) - UpdatePayloadBlock3Offset
+	maxB3Len := ConfigMACOffset - FullPayloadBlock3Offset
+	if b3Len > maxB3Len {
+		return nil, info, fmt.Errorf("payload block 3 length 0x%x exceeds 0x%x available before the config region", b3Len, maxB3Len)
+	}
+	b3Hdr, err := ParseRuntimeHeader(update[UpdatePayloadBlock3Offset : UpdatePayloadBlock3Offset+HeaderLength])
+	if err != nil {
+		return nil, info, fmt.Errorf("invalid payload block 3 header at 0x%x: %w", UpdatePayloadBlock3Offset, err)
+	}
+	if b3Hdr.Length != info.Header.Length {
+		return nil, info, fmt.Errorf("payload block 3 header length 0x%x does not match outer header length 0x%x",
+			b3Hdr.Length, info.Header.Length)
+	}
+
 	full := bytes.Repeat([]byte{0xFF}, 0x200000)
 	binary.LittleEndian.PutUint16(full[0:2], 0x4000)
 
@@ -666,5 +684,8 @@ func ExpandUpdateToFull(update []byte) ([]byte, ImageInfo, error) {
 	copy(full[ConfigHSPSEOffset:ConfigHSPSEOffset+9], []byte{0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x64})
 
 	fullInfo, err := Inspect(full, info.Path)
-	return full, fullInfo, err
+	if err != nil {
+		return nil, fullInfo, err
+	}
+	return full, fullInfo, nil
 }
