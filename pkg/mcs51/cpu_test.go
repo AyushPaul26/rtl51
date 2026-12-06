@@ -722,3 +722,38 @@ func TestSerialTXInterruptOneShot(t *testing.T) {
 		t.Fatal("main loop did not execute after one-shot TI ISR")
 	}
 }
+
+func TestResetPreservesIRAM(t *testing.T) {
+	cpu := newFlatCPU(nil)
+	cpu.PC = 0x1234
+	cpu.SetRawSFR(SFR_SP, 0x42)
+	cpu.SetRawSFR(SFR_PSBANK, 0x03)
+	cpu.SetRawSFR(SFR_P0, 0x12)
+	cpu.IRAM[0x10] = 0xAA // lower IRAM (0x00..0x7F)
+	cpu.IRAM[0x7F] = 0x55
+	cpu.IRAM[0x80] = 0xBE // upper IRAM (0x80..0xFF)
+	cpu.IRAM[0xFF] = 0xEF
+
+	cpu.Reset()
+
+	if cpu.PC != VecReset {
+		t.Fatalf("PC = 0x%04X, want 0x%04X", cpu.PC, VecReset)
+	}
+	if cpu.SP() != 0x07 || cpu.RawSFR(SFR_PSBANK) != 0x01 || cpu.RawSFR(SFR_P0) != 0xFF {
+		t.Fatalf("SFRs not reset: SP=0x%02X PSBANK=0x%02X P0=0x%02X",
+			cpu.SP(), cpu.RawSFR(SFR_PSBANK), cpu.RawSFR(SFR_P0))
+	}
+	for _, tc := range []struct {
+		addr byte
+		want byte
+	}{
+		{0x10, 0xAA},
+		{0x7F, 0x55},
+		{0x80, 0xBE},
+		{0xFF, 0xEF},
+	} {
+		if got := cpu.IRAM[tc.addr]; got != tc.want {
+			t.Fatalf("IRAM[0x%02X] = 0x%02X after Reset(), want 0x%02X", tc.addr, got, tc.want)
+		}
+	}
+}

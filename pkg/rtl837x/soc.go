@@ -142,6 +142,7 @@ func (s *SoC) softReset() {
 	s.rxBuf = s.rxBuf[:0]
 	s.rxCooldown = 0
 	s.uartMu.Unlock()
+	clear(s.CPU.IRAM[:])
 	clear(s.CPU.XDATA[:])
 	s.CPU.Reset()
 	s.resetSCON()

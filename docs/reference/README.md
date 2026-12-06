@@ -52,4 +52,3 @@ When researching or reviewing hardware behavior, resolve conflicts using this pr
 - Timer 2 reloads from `RCAP2` instead of wrapping to `0x0000` in capture mode (`CP/RL2 = 1`) ([timers](dw8051-timers.md#timer-2-t2con--0xc8-rcap2lrcap2h-tl2th2)).
 - Timers keep counting internal clocks when `C/T = 1` instead of holding ([timers](dw8051-timers.md#timers-0-and-1-tmod--0x89-tcon--0x88-tl0th0tl1th1)).
 - `PCON`, `EXIF`, `IP`, `EIE`, and `EIP` reset to `0x00` and their hardwired bits are writable ([architecture](dw8051-architecture.md#reset-behavior)).
-- `CPU.Reset()` clears `IRAM` ([architecture](dw8051-architecture.md#reset-behavior)).

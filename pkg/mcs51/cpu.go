@@ -126,12 +126,11 @@ func NewCPU(codeReader CodeBankReader) *CPU {
 	return c
 }
 
-// Reset initializes the CPU registers to hardware power-on defaults.
+// Reset initializes the CPU registers to hardware reset defaults without clearing IRAM.
 func (c *CPU) Reset() {
 	c.PC = VecReset
 	c.irqActiveMask, c.irqInhibit, c.clk12 = 0, false, 0
 	c.serialTIPending = false
-	clear(c.IRAM[:])
 	clear(c.SFR[:])
 	c.SFR[SFR_SP-0x80] = 0x07
 	c.SFR[SFR_P0-0x80] = 0xFF
