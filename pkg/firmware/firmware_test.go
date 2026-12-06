@@ -16,9 +16,9 @@ import (
 func TestGenerateOTPVectors(t *testing.T) {
 	// Test vector 1: encuid.py default UID "10093f30"
 	// echo -n "10093f3010093f30" | openssl enc -nopad -aes-128-ecb -K $(printf '59494F4754fff00\0' | xxd -p) | xxd -l 8 -p
-	otpV1, err := GenerateOTP(OTPAlgoV1, DefaultUIDV1)
+	otpV1, err := GenerateOTP(OTPAlgoV1_1, DefaultUIDV1)
 	if err != nil {
-		t.Fatalf("GenerateOTP(OTPAlgoV1) failed: %v", err)
+		t.Fatalf("GenerateOTP(OTPAlgoV1_1) failed: %v", err)
 	}
 	if len(otpV1) != 16 {
 		t.Fatalf("expected 16-byte ASCII hex OTP for V1, got %d", len(otpV1))
@@ -26,7 +26,7 @@ func TestGenerateOTPVectors(t *testing.T) {
 	// Verify against README.md vector for 10093f30
 	wantV1ASCII := "572dad0d4ff6c745"
 	if string(otpV1) != wantV1ASCII {
-		t.Errorf("OTPAlgoV1 mismatch: got %q, want %q", string(otpV1), wantV1ASCII)
+		t.Errorf("OTPAlgoV1_1 mismatch: got %q, want %q", string(otpV1), wantV1ASCII)
 	}
 
 	// Test vector 2: encuid2 E6632C25A344B330 from SWTG118AS/README.md line 371:
@@ -72,7 +72,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantActive:   0x200000,
 			wantKind:     ImageKindFullManaged,
 			wantChecksum: true,
-			wantOTPAlgo:  OTPAlgoV1,
+			wantOTPAlgo:  OTPAlgoV1_1,
 			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantPassword: "Switch321",
@@ -84,7 +84,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantActive:   0x200000,
 			wantKind:     ImageKindFullManaged,
 			wantChecksum: true,
-			wantOTPAlgo:  OTPAlgoV1,
+			wantOTPAlgo:  OTPAlgoV1_1,
 			wantChipID:   0x83720000,
 			wantBaud:     57600,
 			wantPassword: "Switch321",
@@ -120,7 +120,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantActive:   0x0CEEC0,
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
-			wantOTPAlgo:  OTPAlgoSirivision,
+			wantOTPAlgo:  OTPAlgoV1_2,
 			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantIP:       "192.168.2.1",
@@ -141,7 +141,7 @@ func TestInspectAllFirmwares(t *testing.T) {
 			wantActive:   0x0E18B4,
 			wantKind:     ImageKindUpdate,
 			wantChecksum: true,
-			wantOTPAlgo:  OTPAlgoV1,
+			wantOTPAlgo:  OTPAlgoV1_1,
 			wantChipID:   0x83730000,
 			wantBaud:     57600,
 			wantPassword: "Hs2021cfgmg",

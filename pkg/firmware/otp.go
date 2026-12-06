@@ -12,21 +12,21 @@ import (
 type OTPAlgo int
 
 const (
-	OTPAlgoNone       OTPAlgo = iota // Unmanaged 512 KB firmware (no OTP check)
-	OTPAlgoV1                        // FW <= v1.9.x: standard AES-128-ECB ("59494F4754fff00\x00"), 16B ASCII hex output
-	OTPAlgoSirivision                // Sirivision S25G series: standard AES-128-ECB ("abcsr25g25439786"), 16B ASCII hex output
-	OTPAlgoV2_1                      // FW v100.x/v200.x (algo 1): modified AES-128-ECB ("S@gi0PneW^#*T1Zb", shr=26, obf=true), 32B output
-	OTPAlgoV2_2                      // FW v100.x/v200.x (algo 2): modified AES-128-ECB ("$Fl0R0kmKh1*Jkme", shr=0, obf=true), 32B output
+	OTPAlgoNone OTPAlgo = iota // Unmanaged 512 KB firmware (no OTP check)
+	OTPAlgoV1_1                // FW <= v1.9.x (algo 1): standard AES-128-ECB ("59494F4754fff00\x00"), 16B ASCII hex output
+	OTPAlgoV1_2                // S25G series (algo 2, Sirivision/NICGIGA): standard AES-128-ECB ("abcsr25g25439786"), 16B ASCII hex output
+	OTPAlgoV2_1                // FW v100.x/v200.x (algo 1): modified AES-128-ECB ("S@gi0PneW^#*T1Zb", shr=26, obf=true), 32B output
+	OTPAlgoV2_2                // FW v100.x/v200.x (algo 2): modified AES-128-ECB ("$Fl0R0kmKh1*Jkme", shr=0, obf=true), 32B output
 )
 
 func (a OTPAlgo) String() string {
 	switch a {
 	case OTPAlgoNone:
 		return "none (unmanaged)"
-	case OTPAlgoV1:
-		return "v1 (AES-128-ECB NIST, key=59494F4754fff00)"
-	case OTPAlgoSirivision:
-		return "sirivision (AES-128-ECB NIST, key=abcsr25g25439786)"
+	case OTPAlgoV1_1:
+		return "v1-algo1 (AES-128-ECB NIST, key=59494F4754fff00)"
+	case OTPAlgoV1_2:
+		return "v1-algo2 (AES-128-ECB NIST, key=abcsr25g25439786)"
 	case OTPAlgoV2_1:
 		return "v2-algo1 (modified AES-128-ECB, key=S@gi0PneW^#*T1Zb, shr=26)"
 	case OTPAlgoV2_2:
@@ -42,10 +42,10 @@ var (
 	// DefaultUIDV2 is the reference 8-byte SPI Flash Unique ID for v100.x/v200.x (from encuid2 README).
 	DefaultUIDV2 = [8]byte{0xe6, 0x63, 0x2c, 0x25, 0xa3, 0x44, 0xb3, 0x30}
 
-	v1LoKey       = []byte("59494F4754fff00\x00")
-	sirivisionKey = []byte("abcsr25g25439786")
-	v2Key1        = []byte("S@gi0PneW^#*T1Zb")
-	v2Key2        = []byte("$Fl0R0kmKh1*Jkme")
+	v1Key1 = []byte("59494F4754fff00\x00")
+	v1Key2 = []byte("abcsr25g25439786")
+	v2Key1 = []byte("S@gi0PneW^#*T1Zb")
+	v2Key2 = []byte("$Fl0R0kmKh1*Jkme")
 )
 
 // GenerateOTP calculates the Security Sector (command 0x48) payload bytes for a
@@ -54,10 +54,10 @@ func GenerateOTP(algo OTPAlgo, uid [8]byte) ([]byte, error) {
 	switch algo {
 	case OTPAlgoNone:
 		return nil, nil
-	case OTPAlgoV1:
-		return generateOTPV1(uid, v1LoKey)
-	case OTPAlgoSirivision:
-		return generateOTPV1(uid, sirivisionKey)
+	case OTPAlgoV1_1:
+		return generateOTPV1(uid, v1Key1)
+	case OTPAlgoV1_2:
+		return generateOTPV1(uid, v1Key2)
 	case OTPAlgoV2_1:
 		return generateOTPV2(uid, v2Key1, 26), nil
 	case OTPAlgoV2_2:

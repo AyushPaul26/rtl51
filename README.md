@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/brennoo/rtl51?display_name=tag)](https://github.com/brennoo/rtl51/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Many inexpensive 2.5GbE/10GbE managed switches (HRUI, Horaco, Hasivo, Sirivision, and similar OEM boxes) are built around a Realtek **RTL8372 / RTL8372N / RTL8373** switch ASIC controlled by an on-die **8051** microcontroller.
+Many inexpensive 2.5GbE/10GbE managed switches (HRUI, Horaco, Hasivo, Sirivision, NICGIGA, and similar OEM boxes) are built around a Realtek **RTL8372 / RTL8372N / RTL8373** switch ASIC controlled by an on-die **8051** microcontroller.
 
 **`rtl51`** emulates the CPU, flash, and L2 switching fabric in pure Go so you can boot unmodified `.bin` files firmware on your laptop — Web UI, serial CLI, virtual cabling, and Wireshark capture included. No root, no TAP devices, no hardware required.
 
@@ -64,8 +64,8 @@ Once booted:
 ./rtl51 checksum -o patched.bin modified.bin
 
 # Generate SPI Flash Security Register (0x48) payload for a flash chip UID
-./rtl51 otp -a v1         10093f3010093f30
-./rtl51 otp -a 1          e6632c25a344b330   # v2-algo1 (-a 2 for v2-algo2, -a sirivision)
+./rtl51 otp -a v1-1       10093f3010093f30   # v1-algo1 (-a v1-2 for v1-algo2)
+./rtl51 otp -a v2-1       e6632c25a344b330   # v2-algo1 (-a v2-2 for v2-algo2)
 ```
 
 ### Multi-Switch Labs & Wireshark Capture

@@ -214,8 +214,8 @@ func TestInspectSirivision(t *testing.T) {
 		t.Skip("boots firmware")
 	}
 	soc, serialLog := newFirmwareSoC(t, "../../firmwares/S25G2109F-240710EN-U.bin")
-	if soc.Info.OTPAlgo != firmware.OTPAlgoSirivision {
-		t.Fatalf("expected OTPAlgoSirivision, got %v", soc.Info.OTPAlgo)
+	if soc.Info.OTPAlgo != firmware.OTPAlgoV1_2 {
+		t.Fatalf("expected OTPAlgoV1_2, got %v", soc.Info.OTPAlgo)
 	}
 	bootUntil(t, soc, serialLog, "calibrate Pass!", 2500, 50_000)
 	for range 50 {

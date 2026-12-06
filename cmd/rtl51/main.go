@@ -38,7 +38,7 @@ func usage() {
 Commands:
   inspect <firmware.bin>               Inspect firmware layout, checksums, OTP algo, and config
   checksum [-o out.bin] <firmware.bin> Verify or recalculate firmware header/payload checksums
-  otp [-a 1|2|v1|sirivision] <uid-hex> Generate SPI Flash Security Register (0x48) payload for UID
+  otp [-a v1-1|v1-2|v2-1|v2-2] <uid>   Generate SPI Flash Security Register (0x48) payload for UID
   boot [options] <firmware.bin>        Boot and emulate a vanilla switch firmware image
 `)
 }
@@ -130,10 +130,10 @@ func cmdChecksum(args []string) {
 
 func cmdOTP(args []string) {
 	fs := flag.NewFlagSet("otp", flag.ExitOnError)
-	algoStr := fs.String("a", "1", "OTP algorithm: v1 (encuid.py), 1 (encuid2 -a 1), 2 (encuid2 -a 2), or sirivision")
+	algoStr := fs.String("a", "v2-1", "OTP algorithm: v1-1 (encuid.py), v1-2 (S25G), v2-1 (encuid2 -a 1), v2-2 (encuid2 -a 2)")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: rtl51 otp [-a v1|1|2|sirivision] <uid-hex>")
+		fmt.Fprintln(os.Stderr, "Usage: rtl51 otp [-a v1-1|v1-2|v2-1|v2-2] <uid-hex>")
 		os.Exit(1)
 	}
 	uidBytes, err := hex.DecodeString(fs.Arg(0))
@@ -146,14 +146,14 @@ func cmdOTP(args []string) {
 
 	var algo firmware.OTPAlgo
 	switch *algoStr {
-	case "v1", "0":
-		algo = firmware.OTPAlgoV1
-	case "1":
+	case "v1-1", "v1", "0":
+		algo = firmware.OTPAlgoV1_1
+	case "v1-2":
+		algo = firmware.OTPAlgoV1_2
+	case "v2-1", "1":
 		algo = firmware.OTPAlgoV2_1
-	case "2":
+	case "v2-2", "2":
 		algo = firmware.OTPAlgoV2_2
-	case "sirivision":
-		algo = firmware.OTPAlgoSirivision
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown algorithm %q\n", *algoStr)
 		os.Exit(1)
@@ -163,7 +163,7 @@ func cmdOTP(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	if algo == firmware.OTPAlgoV1 || algo == firmware.OTPAlgoSirivision {
+	if algo == firmware.OTPAlgoV1_1 || algo == firmware.OTPAlgoV1_2 {
 		fmt.Printf("ASCII: %s\n", string(otp))
 	}
 	fmt.Printf("Hex:   %s\n", hex.EncodeToString(otp))

@@ -73,7 +73,7 @@ func NewFlashController(rawImage []byte, info firmware.ImageInfo) (*FlashControl
 	fc.UID = firmware.DefaultUIDV1
 	v2 := false
 	switch info.OTPAlgo {
-	case firmware.OTPAlgoV1, firmware.OTPAlgoSirivision:
+	case firmware.OTPAlgoV1_1, firmware.OTPAlgoV1_2:
 	case firmware.OTPAlgoV2_1, firmware.OTPAlgoV2_2:
 		fc.UID = firmware.DefaultUIDV2
 		v2 = true

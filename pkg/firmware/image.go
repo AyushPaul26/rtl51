@@ -526,11 +526,11 @@ func parseRTLPlaygroundMachine(data []byte) (name string, chipID uint32, portMap
 }
 
 func detectOTPAlgo(data []byte) OTPAlgo {
-	if bytes.Contains(data, v1LoKey) {
-		return OTPAlgoV1
+	if bytes.Contains(data, v1Key1) {
+		return OTPAlgoV1_1
 	}
-	if bytes.Contains(data, sirivisionKey) {
-		return OTPAlgoSirivision
+	if bytes.Contains(data, v1Key2) {
+		return OTPAlgoV1_2
 	}
 	// Look for Manipulate(state, 0x41) -> MOV B, #0x41; MUL AB (75 f0 41 a4)
 	// and Manipulate(state, 0x29) -> MOV B, #0x29; MUL AB (75 f0 29 a4)
