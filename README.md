@@ -1,12 +1,10 @@
 # rtl51
 
 [![CI](https://github.com/brennoo/rtl51/actions/workflows/ci.yml/badge.svg)](https://github.com/brennoo/rtl51/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/brennoo/rtl51?display_name=tag)](https://github.com/brennoo/rtl51/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Many inexpensive 2.5GbE/10GbE managed switches (HRUI, Horaco, Hasivo, Sirivision, NICGIGA, and similar OEM boxes) are built around a Realtek **RTL8372 / RTL8372N / RTL8373** switch ASIC controlled by an on-die **8051** microcontroller.
 
-**`rtl51`** emulates the CPU, flash, and L2 switching fabric in pure Go so you can boot unmodified `.bin` files firmware on your laptop — Web UI, serial CLI, virtual cabling, and Wireshark capture included. No root, no TAP devices, no hardware required.
+**`rtl51`** emulates the CPU, flash, and L2 switching fabric in pure Go so you can boot unmodified `.bin` firmware on your laptop — Web UI, serial CLI, virtual cabling, and Wireshark capture included. No root, no TAP devices, no hardware required.
 
 ![rtl51 booting firmware and serving the switch Web UI](demo.gif)
 
