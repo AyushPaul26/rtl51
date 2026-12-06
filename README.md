@@ -15,7 +15,7 @@ Many inexpensive 2.5GbE/10GbE managed switches (HRUI, Horaco, Hasivo, Sirivision
                                  │
                                  ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│  DW8051 CPU (32-bank Keil/SDCC) ◄────►  SPI NOR Flash + OTP      │
+│  DW8051 CPU (banked Keil/SDCC)  ◄────►  SPI NOR Flash + OTP      │
 │        │                  │                                      │
 │      UART            Switchcore ASIC + L2 Forwarding Engine      │
 │        │             (VLAN, STP, LACP, IGMP, RLDP, I2C PoE)      │
@@ -85,12 +85,14 @@ Cable emulated switches together over localhost UDP and capture traffic across a
 
 | Package | Role | Highlights |
 | :--- | :--- | :--- |
-| `pkg/mcs51` | 8051 CPU | DW8051 core, 32-bank code banking, timers 0–2, `CKCON`, idle mode, 2-level IRQ preemption |
+| `pkg/mcs51` | 8051 CPU | DW8051 core, `PSBANK` code banking, timers 0–2, `CKCON`, idle mode, 2-level IRQ preemption |
 | `pkg/rtl837x` | Switch SoC | L2 forwarding (VLAN, RSTP, LACP, IGMP, RLDP), MIB counters, SPI flash + OTP, MDIO/SerDes, mock PoE & SFP+ DDM, soft reset, `pcapng` capture |
 | `pkg/netbridge` | Host networking | User-space gVisor TCP/IP stack, Web UI HTTP proxy, localhost UDP port tunnels |
 | `pkg/firmware` | Image tools | Auto-detects chip/board/IP/passwords, fixes checksums, boots web-upgrade `.bin` files without a full SPI dump |
 
 **Not emulated:** sub-instruction bus/baud delays, RMON size-bucket & physical error counters, general hardware ACLs, L2 CAM overflow slots, autonomous ASIC IGMP snooping, and QoS/rate limiting.
+
+Hardware behavior, RTL837x core configuration, custom SFR mappings, and checked timer/baud formulas for the DW8051 core are documented in [`docs/reference/`](docs/reference/README.md).
 
 ## Reference Firmwares
 
