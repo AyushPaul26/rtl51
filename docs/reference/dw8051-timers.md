@@ -118,14 +118,14 @@ Timer 2 is an optional 16-bit timer/counter (`timer2 = 1`) controlled by `T2CON`
 ### Implementation
 
 - Source: [`pkg/mcs51/cpu.go`](../../pkg/mcs51/cpu.go) (`CPU.advanceTimers`, `CPU.tryDispatchPriorityLevel`)
-- Relevant registers/constants: `SFR_T2CON` (`0xC8`), `SFR_RCAP2L` (`0xCA`), `SFR_RCAP2H` (`0xCB`), `SFR_TL2` (`0xCC`), `SFR_TH2` (`0xCD`), `t2conBaudGen = 0x30`, `VecTimer2 = 0x002B`
+- Relevant registers/constants: `SFR_T2CON` (`0xC8`), `SFR_RCAP2L` (`0xCA`), `SFR_RCAP2H` (`0xCB`), `SFR_TL2` (`0xCC`), `SFR_TH2` (`0xCD`), `t2conCapture = 0x01`, `t2conBaudGen = 0x30`, `VecTimer2 = 0x002B`
 
 ### Tests
 
 - Existing: [`pkg/mcs51/cpu_test.go`](../../pkg/mcs51/cpu_test.go) — `TestTimer2AutoReloadToZero`, `TestTimerClocksFollowCKCON` (covers both normal `T2M` clocking and `T2CON = 0x34` `clk/2` baud-generator mode without setting `TF2`)
+- `TestTimer2OverflowModes` covers capture rollover with a nonzero latch, auto-reload, and both baud-clock overrides.
 - Needed:
   - Timer 2 ISR vectoring on `TF2` and `EXF2` verifying neither flag is cleared automatically on ISR entry.
-  - Capture/free-running mode (`CP/RL2 = 1`, `RCLK = 0`, `TCLK = 0`) rollover to `0x0000` when `RCAP2H:RCAP2L != 0`.
 
 ### References
 
