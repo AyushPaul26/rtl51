@@ -440,6 +440,50 @@ func TestTimer2AutoReloadToZero(t *testing.T) {
 	}
 }
 
+func TestTimer2OverflowModes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mode      byte
+		start     uint16
+		steps     int
+		wantCount uint16
+		wantTF2   bool
+	}{
+		{"capture wraps", 0x01, 0xFFFF, 1, 0x0000, true},
+		{"capture continues from zero", 0x01, 0xFFFF, 2, 0x0001, true},
+		{"auto-reload uses latch", 0x00, 0xFFFF, 1, 0xFFF0, true},
+		{"receive baud clock overrides capture", 0x21, 0xFFFE, 1, 0xFFF0, false},
+		{"transmit baud clock overrides capture", 0x11, 0xFFFE, 1, 0xFFF0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const reload = 0xFFF0
+			cpu := newFlatCPU(make([]byte, tc.steps)) // One machine cycle per NOP.
+			cpu.SetRawSFR(SFR_CKCON, ckconT2M|0x01)
+			cpu.SetRawSFR(SFR_T2CON, tc.mode|0x04) // TR2
+			cpu.SetRawSFR(SFR_TH2, byte(tc.start>>8))
+			cpu.SetRawSFR(SFR_TL2, byte(tc.start))
+			cpu.SetRawSFR(SFR_RCAP2H, reload>>8)
+			cpu.SetRawSFR(SFR_RCAP2L, reload&0xFF)
+
+			for range tc.steps {
+				cpu.Step()
+			}
+			count := uint16(cpu.RawSFR(SFR_TH2))<<8 | uint16(cpu.RawSFR(SFR_TL2))
+			if count != tc.wantCount {
+				t.Errorf("TH2:TL2 = %#04x, want %#04x", count, tc.wantCount)
+			}
+			tf2 := cpu.RawSFR(SFR_T2CON)&0x80 != 0
+			if tf2 != tc.wantTF2 {
+				t.Errorf("TF2 = %t, want %t", tf2, tc.wantTF2)
+			}
+			latch := uint16(cpu.RawSFR(SFR_RCAP2H))<<8 | uint16(cpu.RawSFR(SFR_RCAP2L))
+			if latch != reload {
+				t.Errorf("RCAP2 = %#04x, want unchanged %#04x", latch, reload)
+			}
+		})
+	}
+}
+
 func TestDW8051InstructionCycles(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

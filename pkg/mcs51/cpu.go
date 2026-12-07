@@ -76,6 +76,7 @@ const (
 	ckconT2M     byte = 1 << 5
 	ckconReset   byte = 0x01   // stretch 1, every timer on clk/12
 	dpsSel       byte = 1 << 0 // DPS SEL: the only bit that exists
+	t2conCapture byte = 1 << 0 // T2CON CP/RL2: capture mode unless overridden by RCLK or TCLK
 	t2conBaudGen byte = 0x30   // T2CON RCLK | TCLK: Timer 2 is a baud-rate generator
 
 	movxBaseCycles = 2 // MOVX takes these plus the CKCON stretch
@@ -474,7 +475,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 		}
 	}
 
-	// Timer 2 (TR2 = T2CON.2), 16-bit auto-reload from RCAP2L/H (0 if unset, per real auto-reload-from-zero behavior)
+	// Timer 2 (TR2 = T2CON.2): free-running capture, auto-reload, or baud-rate generation.
 	t2con := c.SFR[SFR_T2CON-0x80]
 	ticks = rate(ckconT2M)
 	baudGen := (t2con & t2conBaudGen) != 0 // counts clk/2, two ticks per cycle, and never sets TF2
@@ -482,7 +483,12 @@ func (c *CPU) advanceTimers(cycles uint32) {
 		ticks = 2 * cycles
 	}
 	if (t2con & (1 << 2)) != 0 {
-		rcap := (uint32(c.SFR[SFR_RCAP2H-0x80]) << 8) | uint32(c.SFR[SFR_RCAP2L-0x80])
+		// In capture mode RCAP2 is a latch; overflow wraps to zero.
+		// Baud generation forces auto-reload regardless of CP/RL2.
+		var reload uint32
+		if baudGen || t2con&t2conCapture == 0 {
+			reload = (uint32(c.SFR[SFR_RCAP2H-0x80]) << 8) | uint32(c.SFR[SFR_RCAP2L-0x80])
+		}
 		val := (uint32(c.SFR[SFR_TH2-0x80]) << 8) | uint32(c.SFR[SFR_TL2-0x80])
 		remaining := ticks
 		for remaining > 0 {
@@ -495,7 +501,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 					c.SFR[SFR_T2CON-0x80] |= (1 << 7) // TF2
 				}
 				remaining -= room
-				val = rcap
+				val = reload
 			}
 		}
 		c.SFR[SFR_TL2-0x80] = byte(val)
