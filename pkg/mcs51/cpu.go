@@ -76,6 +76,9 @@ const (
 	ckconT2M     byte = 1 << 5
 	ckconReset   byte = 0x01   // stretch 1, every timer on clk/12
 	dpsSel       byte = 1 << 0 // DPS SEL: the only bit that exists
+	tmodCounter0 byte = 1 << 2 // TMOD C/T0 selects the external input
+	tmodCounter1 byte = 1 << 6 // TMOD C/T1 selects the external input
+	t2conCounter byte = 1 << 1 // T2CON C/T2 selects the external input
 	t2conCapture byte = 1 << 0 // T2CON CP/RL2: capture mode unless overridden by RCLK or TCLK
 	t2conBaudGen byte = 0x30   // T2CON RCLK | TCLK: Timer 2 is a baud-rate generator
 
@@ -390,9 +393,10 @@ func (c *CPU) advanceTimers(cycles uint32) {
 	}
 	ticks := rate(ckconT0M)
 
+	// No external counter edges are modeled.
 	// Timer 0 (TR0 = TCON.4)
 	mode0 := tmod & 0x03
-	if (tcon & (1 << 4)) != 0 {
+	if tcon&(1<<4) != 0 && tmod&tmodCounter0 == 0 {
 		switch mode0 {
 		case 0: // 13-bit timer (TL0[4:0] + TH0[7:0])
 			tl0 := uint32(c.SFR[SFR_TL0-0x80] & 0x1F)
@@ -431,7 +435,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 		}
 	}
 	if mode0 == 3 && (tcon&(1<<6)) != 0 {
-		// In Timer 0 Mode 3, TH0 acts as an independent 8-bit timer controlled by TR1 (TCON.6) -> TF1 (TCON.7)
+		// In Timer 0 Mode 3, TH0 always uses the internal clock when TR1 (TCON.6) is set.
 		th0 := uint32(c.SFR[SFR_TH0-0x80]) + ticks
 		if th0 >= 0x100 {
 			c.SFR[SFR_TCON-0x80] |= (1 << 7) // TF1
@@ -442,7 +446,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 	// Timer 1 (TR1 = TCON.6, active when Timer 0 is not in Mode 3 and Timer 1 is not in Mode 3)
 	ticks = rate(ckconT1M)
 	mode1 := (tmod >> 4) & 0x03
-	if mode0 != 3 && (tcon&(1<<6)) != 0 {
+	if mode0 != 3 && tcon&(1<<6) != 0 && tmod&tmodCounter1 == 0 {
 		switch mode1 {
 		case 0: // 13-bit timer (TL1[4:0] + TH1[7:0])
 			tl1 := uint32(c.SFR[SFR_TL1-0x80] & 0x1F)
@@ -482,7 +486,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 	if baudGen {
 		ticks = 2 * cycles
 	}
-	if (t2con & (1 << 2)) != 0 {
+	if t2con&(1<<2) != 0 && t2con&t2conCounter == 0 {
 		// In capture mode RCAP2 is a latch; overflow wraps to zero.
 		// Baud generation forces auto-reload regardless of CP/RL2.
 		var reload uint32

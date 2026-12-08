@@ -418,6 +418,52 @@ func TestTimerTicksOncePerMachineCycle(t *testing.T) {
 	}
 }
 
+func TestTimersHoldInExternalCounterMode(t *testing.T) {
+	const initialCount = 0xFF
+	for _, tc := range []struct {
+		name                  string
+		tmod                  byte
+		control, config       byte
+		low, high             byte
+		wantHigh, wantControl byte
+	}{
+		{"Timer 0 mode 0", 0x04, SFR_TCON, 0x10, SFR_TL0, SFR_TH0, initialCount, 0x10},
+		{"Timer 0 mode 1", 0x05, SFR_TCON, 0x10, SFR_TL0, SFR_TH0, initialCount, 0x10},
+		{"Timer 0 mode 2", 0x06, SFR_TCON, 0x10, SFR_TL0, SFR_TH0, initialCount, 0x10},
+		{"Timer 0 mode 3", 0x07, SFR_TCON, 0x50, SFR_TL0, SFR_TH0, 0x00, 0xD0},
+		{"Timer 1 mode 0", 0x40, SFR_TCON, 0x40, SFR_TL1, SFR_TH1, initialCount, 0x40},
+		{"Timer 1 mode 1", 0x50, SFR_TCON, 0x40, SFR_TL1, SFR_TH1, initialCount, 0x40},
+		{"Timer 1 mode 2", 0x60, SFR_TCON, 0x40, SFR_TL1, SFR_TH1, initialCount, 0x40},
+		{"Timer 2 auto-reload", 0, SFR_T2CON, 0x06, SFR_TL2, SFR_TH2, initialCount, 0x06},
+		{"Timer 2 capture", 0, SFR_T2CON, 0x07, SFR_TL2, SFR_TH2, initialCount, 0x07},
+		{"Timer 2 RX baud clock", 0, SFR_T2CON, 0x26, SFR_TL2, SFR_TH2, initialCount, 0x26},
+		{"Timer 2 TX baud clock", 0, SFR_T2CON, 0x16, SFR_TL2, SFR_TH2, initialCount, 0x16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const steps = 3 // Enough for one clk/12 tick.
+			cpu := newFlatCPU(make([]byte, steps))
+			cpu.SetRawSFR(SFR_TMOD, tc.tmod)
+			cpu.SetRawSFR(tc.control, tc.config)
+			cpu.SetRawSFR(tc.low, initialCount)
+			cpu.SetRawSFR(tc.high, initialCount)
+
+			for range steps {
+				cpu.Step()
+			}
+
+			if got := cpu.RawSFR(tc.low); got != initialCount {
+				t.Errorf("low count = %#02x, want %#02x", got, initialCount)
+			}
+			if got := cpu.RawSFR(tc.high); got != tc.wantHigh {
+				t.Errorf("high count = %#02x, want %#02x", got, tc.wantHigh)
+			}
+			if got := cpu.RawSFR(tc.control); got != tc.wantControl {
+				t.Errorf("control register = %#02x, want %#02x", got, tc.wantControl)
+			}
+		})
+	}
+}
+
 func TestTimer2AutoReloadToZero(t *testing.T) {
 	// 3 NOPs = 3 machine cycles; Timer 2 starts at 0xFFFE with RCAP2 = 0, so it overflows once
 	// after 2 cycles and must reload to 0 (not back to the stale pre-overflow value).

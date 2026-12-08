@@ -78,11 +78,11 @@ Operating modes selected by `M1:M0`:
 
 ### Tests
 
-- Existing: [`pkg/mcs51/cpu_test.go`](../../pkg/mcs51/cpu_test.go) — `TestTimer1AndInterruptPriorityPreemption`, `TestTimerTicksOncePerMachineCycle`, `TestTimerClocksFollowCKCON`, `TestAutoReloadTimersReloadOnEveryOverflow`, `TestIdleModePCONWakesOnInterrupt`
+- Existing: [`pkg/mcs51/cpu_test.go`](../../pkg/mcs51/cpu_test.go) — `TestTimersHoldInExternalCounterMode`, `TestTimer1AndInterruptPriorityPreemption`, `TestTimerTicksOncePerMachineCycle`, `TestTimerClocksFollowCKCON`, `TestAutoReloadTimersReloadOnEveryOverflow`, `TestIdleModePCONWakesOnInterrupt`
 - Needed:
   - Mode 2 boundary reload values `THn = 0x00` (period `256` ticks) and `THn = 0xFF` (period `1` tick, overflowing on every tick) for both Timer 0 and Timer 1.
   - Exact overflow boundary checks (`0x1FFE -> 0x1FFF` without `TFn`, then `0x1FFF -> 0x0000` setting `TFn` in Mode 0; `0xFFFE -> 0xFFFF` vs. `0xFFFF -> 0x0000` in Mode 1).
-  - Timer 0 Mode 3 split-counter coverage (`TL0 -> TF0` and `TH0` gated by `TR1 -> TF1`).
+  - Timer 0 Mode 3 internal-clock overflow on `TL0` (`TF0`) and `TH0` holding when `TR1 = 0`.
 
 ### References
 
@@ -90,7 +90,8 @@ Operating modes selected by `M1:M0`:
 
 ### Caveats
 
-- External event pins (`t0`/`t1`) are not modeled; because `int0_n`/`int1_n` pins are also unmodeled, `GATE = 1` behaves identically to `int0_n`/`int1_n` held idle-high (deasserted).
+- With no simulated edges on `t0` or `t1`, the external counters hold their value. In Timer 0 Mode 3, `C/T0` selects the clock for `TL0`. `TH0` uses the internal clock while `TR1 = 1`.
+- `GATE = 1` behaves as if the corresponding `int0_n` or `int1_n` input were held idle-high (deasserted).
 
 ---
 
@@ -124,6 +125,7 @@ Timer 2 is an optional 16-bit timer/counter (`timer2 = 1`) controlled by `T2CON`
 
 - Existing: [`pkg/mcs51/cpu_test.go`](../../pkg/mcs51/cpu_test.go) — `TestTimer2AutoReloadToZero`, `TestTimerClocksFollowCKCON` (covers both normal `T2M` clocking and `T2CON = 0x34` `clk/2` baud-generator mode without setting `TF2`)
 - `TestTimer2OverflowModes` covers capture rollover with a nonzero latch, auto-reload, and both baud-clock overrides.
+- `TestTimersHoldInExternalCounterMode` covers Timer 2 with `C/T2 = 1` in capture, auto-reload, and baud-rate generator modes.
 - Needed:
   - Timer 2 ISR vectoring on `TF2` and `EXF2` verifying neither flag is cleared automatically on ISR entry.
 
@@ -134,7 +136,8 @@ Timer 2 is an optional 16-bit timer/counter (`timer2 = 1`) controlled by `T2CON`
 
 ### Caveats
 
-- External `t2` event counting and `t2ex` capture/reload pin transitions are not modeled; `EXF2` only triggers an interrupt if set by software.
+- With no simulated edges on `t2`, Timer 2 holds its count when `C/T2 = 1`, including in baud-rate generator mode.
+- `EXF2` can trigger an interrupt when set by software. The emulator does not simulate capture or reload transitions on `t2ex`.
 
 ---
 
