@@ -83,6 +83,7 @@ Operating modes selected by `M1:M0`:
   - Mode 2 boundary reload values `THn = 0x00` (period `256` ticks) and `THn = 0xFF` (period `1` tick, overflowing on every tick) for both Timer 0 and Timer 1.
   - Exact overflow boundary checks (`0x1FFE -> 0x1FFF` without `TFn`, then `0x1FFF -> 0x0000` setting `TFn` in Mode 0; `0xFFFE -> 0xFFFF` vs. `0xFFFF -> 0x0000` in Mode 1).
   - Timer 0 Mode 3 internal-clock overflow on `TL0` (`TF0`) and `TH0` holding when `TR1 = 0`.
+  - With Timer 0 split, Timer 1 counts in internal-clock modes 0–2 independently of `TR1`, without setting `TF1`; mode 3 halts it. `TH0` still owns `TF1`.
 
 ### References
 

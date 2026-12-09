@@ -443,16 +443,17 @@ func (c *CPU) advanceTimers(cycles uint32) {
 		c.SFR[SFR_TH0-0x80] = byte(th0)
 	}
 
-	// Timer 1 (TR1 = TCON.6, active when Timer 0 is not in Mode 3 and Timer 1 is not in Mode 3)
+	// Split Timer 0 owns TR1 and TF1; Timer 1 can still count in its modes 0–2.
 	ticks = rate(ckconT1M)
 	mode1 := (tmod >> 4) & 0x03
-	if mode0 != 3 && tcon&(1<<6) != 0 && tmod&tmodCounter1 == 0 {
+	splitTimer0 := mode0 == 3
+	if (splitTimer0 || tcon&(1<<6) != 0) && tmod&tmodCounter1 == 0 {
 		switch mode1 {
 		case 0: // 13-bit timer (TL1[4:0] + TH1[7:0])
 			tl1 := uint32(c.SFR[SFR_TL1-0x80] & 0x1F)
 			th1 := uint32(c.SFR[SFR_TH1-0x80])
 			val := (th1 << 5) | tl1
-			if val+ticks >= 0x2000 {
+			if !splitTimer0 && val+ticks >= 0x2000 {
 				c.SFR[SFR_TCON-0x80] |= (1 << 7) // TF1
 			}
 			val = (val + ticks) & 0x1FFF
@@ -462,7 +463,7 @@ func (c *CPU) advanceTimers(cycles uint32) {
 			tl1 := uint32(c.SFR[SFR_TL1-0x80])
 			th1 := uint32(c.SFR[SFR_TH1-0x80])
 			val := (th1 << 8) | tl1
-			if val+ticks >= 0x10000 {
+			if !splitTimer0 && val+ticks >= 0x10000 {
 				c.SFR[SFR_TCON-0x80] |= (1 << 7) // TF1
 			}
 			val = (val + ticks) & 0xFFFF
@@ -471,7 +472,9 @@ func (c *CPU) advanceTimers(cycles uint32) {
 		case 2: // 8-bit auto-reload
 			tl1 := uint32(c.SFR[SFR_TL1-0x80]) + ticks
 			if tl1 >= 0x100 {
-				c.SFR[SFR_TCON-0x80] |= (1 << 7) // TF1
+				if !splitTimer0 {
+					c.SFR[SFR_TCON-0x80] |= (1 << 7) // TF1
+				}
 				th1 := uint32(c.SFR[SFR_TH1-0x80])
 				tl1 = th1 + (tl1-0x100)%(0x100-th1)
 			}

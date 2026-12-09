@@ -464,6 +464,48 @@ func TestTimersHoldInExternalCounterMode(t *testing.T) {
 	}
 }
 
+func TestTimer1WithTimer0Split(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		mode, control, clock           byte
+		cycles                         uint32
+		initialHigh, wantLow, wantHigh byte
+		wantTL0, wantTH0, wantControl  byte
+	}{
+		{"mode 0 wraps without TF1", 0x03, 0x00, 0x00, 3, 0xff, 0xe0, 0, 0xff, 0xff, 0x00},
+		{"mode 1 wraps without TF1", 0x13, 0x00, 0x00, 3, 0xff, 0, 0, 0xff, 0xff, 0x00},
+		{"mode 2 reloads without TF1", 0x23, 0x00, 0x00, 3, 0xf7, 0xf7, 0xf7, 0xff, 0xff, 0x00},
+		{"mode 3 stops Timer 1", 0x33, 0x00, 0x00, 3, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00},
+		{"external mode needs edges", 0x53, 0x00, 0x00, 3, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00},
+		{"Timer 1 uses its own fast clock", 0x13, 0x10, ckconT1M, 1, 0xff, 0, 0, 0xff, 0xff, 0x10},
+		{"TH0 owns TF1", 0x13, 0x50, 0x00, 3, 0xff, 0, 0, 0, 0, 0xf0},
+		{"normal Timer 1 stops with TR1 clear", 0x11, 0x00, 0x00, 3, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00},
+		{"normal Timer 1 sets TF1", 0x11, 0x40, 0x00, 3, 0xff, 0, 0, 0xff, 0xff, 0xc0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cpu := newFlatCPU(nil)
+			cpu.SetRawSFR(SFR_TMOD, tc.mode)
+			cpu.SetRawSFR(SFR_TCON, tc.control)
+			cpu.SetRawSFR(SFR_CKCON, tc.clock)
+			cpu.SetRawSFR(SFR_TL0, 0xff)
+			cpu.SetRawSFR(SFR_TH0, 0xff)
+			cpu.SetRawSFR(SFR_TL1, 0xff)
+			cpu.SetRawSFR(SFR_TH1, tc.initialHigh)
+			cpu.advanceTimers(tc.cycles)
+
+			if low, high := cpu.RawSFR(SFR_TL1), cpu.RawSFR(SFR_TH1); low != tc.wantLow || high != tc.wantHigh {
+				t.Errorf("TH1:TL1 = %02x:%02x, want %02x:%02x", high, low, tc.wantHigh, tc.wantLow)
+			}
+			if low, high := cpu.RawSFR(SFR_TL0), cpu.RawSFR(SFR_TH0); low != tc.wantTL0 || high != tc.wantTH0 {
+				t.Errorf("TH0:TL0 = %02x:%02x, want %02x:%02x", high, low, tc.wantTH0, tc.wantTL0)
+			}
+			if got := cpu.RawSFR(SFR_TCON); got != tc.wantControl {
+				t.Errorf("TCON = %02x, want %02x", got, tc.wantControl)
+			}
+		})
+	}
+}
+
 func TestTimer2AutoReloadToZero(t *testing.T) {
 	// 3 NOPs = 3 machine cycles; Timer 2 starts at 0xFFFE with RCAP2 = 0, so it overflows once
 	// after 2 cycles and must reload to 0 (not back to the stale pre-overflow value).
